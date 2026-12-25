@@ -24,7 +24,8 @@ os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 # 1. Dependencies & GPU check
 subprocess.check_call([
     sys.executable, "-m", "pip", "install", "-q",
-    "soundfile", "librosa", "pyyaml", "munch", "einops", "nltk", "tensorboard", "click",
+    "soundfile", "librosa", "pyyaml", "munch", "einops", "nltk",
+    "tensorboard", "click", "jiwer", "Levenshtein", "matplotlib", "scipy", "tqdm",
 ])
 
 import torch
