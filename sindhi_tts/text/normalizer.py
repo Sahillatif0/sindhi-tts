@@ -22,6 +22,10 @@ _CHAR_CANONICAL_MAP: dict[str, str] = {
     # Kaf: Arabic Kaf (U+0643) -> Swash Kaf (U+06AA, /k/).
     # NEVER map Keheh ک (U+06A9, /kʰ/) to ڪ!
     "\u0643": "\u06AA",  # ك -> ڪ
+    # Stray Urdu retroflexes -> canonical Sindhi retroflexes
+    "\u0679": "\u067D",  # ٹ -> ٽ (/ʈ/)
+    "\u0688": "\u068A",  # ڈ -> ڊ (/ɖ/)
+    "\u0691": "\u0699",  # ڑ -> ڙ (/ɽ/)
     # Yeh variants -> Arabic Yeh ي (U+064A) standard in Sindhi Perso-Arabic
     "\u06CC": "\u064A",  # ی (Farsi/Urdu Yeh) -> ي
     "\u06CD": "\u064A",  # ۍ -> ي
@@ -83,6 +87,9 @@ _ABBREV_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 _MULTI_SPACE_RE = re.compile(r"\s+")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,.;:!?])")
 _MULTI_PUNCT_RE = re.compile(r"([,.;:!?])\1+")
+# Do-Chashmee Heh (ھ) is a digraph aspirate marker only after these Sindhi letters;
+# elsewhere (e.g., آھیو -> آهيو) it is a keyboard variant of regular ه (/h/).
+_NON_DIGRAPH_HEH_RE = re.compile(r"(?<![جگمنلرڙڻو])\u06BE")
 
 
 def canonicalize_unicode(text: str) -> str:
@@ -93,6 +100,7 @@ def canonicalize_unicode(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     text = _STRIP_INVISIBLE_RE.sub("", text)
     text = text.translate(_CANONICAL_TABLE)
+    text = _NON_DIGRAPH_HEH_RE.sub("\u0647", text)
     return text
 
 
