@@ -1,13 +1,15 @@
+# StyleTTS2 warm-started fine-tuning config for 24 kHz Perso-Arabic Sindhi (Male + Female Rasa)
+# Exact decoder architecture matches `yl4579/StyleTTS2-LibriTTS/Models/LibriTTS/epochs_2nd_00020.pth`
+# (HiFi-GAN 24 kHz -> clean ONNX export for both GPU and CPU-only inference).
+
 log_dir: "/content/drive/MyDrive/sindhi_tts_runs/styletts2_v1"
-first_stage_path: "first_stage.pth"
 save_freq: 2
 log_interval: 25
 device: "cuda"
-epochs_1st: 20
-epochs_2nd: 25
-batch_size: 16
+epochs: 20
+batch_size: 8
 max_len: 400
-pretrained_model: "/content/StyleTTS2/Models/LibriTTS/epochs_2nd_00020.pth"
+pretrained_model: "/content/drive/MyDrive/sindhi_tts_runs/pretrained_styletts2/epochs_2nd_00020.pth"
 second_stage_load_pretrained: true
 load_only_params: true
 
@@ -44,14 +46,12 @@ model_params:
   dropout: 0.2
 
   decoder:
-    type: "istftnet"
+    type: "hifigan"
     resblock_kernel_sizes: [3, 7, 11]
-    upsample_rates: [10, 6]
+    upsample_rates: [10, 5, 3, 2]
     upsample_initial_channel: 512
     resblock_dilation_sizes: [[1, 3, 5], [1, 3, 5], [1, 3, 5]]
-    upsample_kernel_sizes: [20, 12]
-    gen_istft_n_fft: 20
-    gen_istft_hop_size: 5
+    upsample_kernel_sizes: [20, 10, 6, 4]
 
   slm:
     model: "microsoft/wavlm-base-plus"
@@ -76,10 +76,9 @@ model_params:
 loss_params:
   lambda_mel: 5.0
   lambda_gen: 1.0
-  lambda_slm: 0.5
+  lambda_slm: 1.0
   lambda_mono: 1.0
   lambda_s2s: 1.0
-  TMA_epoch: 5
 
   lambda_F0: 1.0
   lambda_norm: 1.0
@@ -88,13 +87,13 @@ loss_params:
   lambda_sty: 1.0
   lambda_diff: 1.0
 
-  diff_epoch: 10
-  joint_epoch: 25
+  diff_epoch: 5
+  joint_epoch: 12
 
 optimizer_params:
   lr: 0.0001
   bert_lr: 0.00001
-  ft_lr: 0.00005
+  ft_lr: 0.0001
 
 slmadv_params:
   min_len: 300

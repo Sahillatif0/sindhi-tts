@@ -53,7 +53,7 @@ ckpt_path = ckpts_2nd[-1] if ckpts_2nd else (ckpts_1st[-1] if ckpts_1st else Non
 assert ckpt_path is not None, f"No StyleTTS2 checkpoints found in {RUN_DIR}"
 print(f"Exporting checkpoint: {ckpt_path}")
 
-cfg_path = STYLETTS2_DIR / "Configs" / "config_sindhi_run.yml"
+cfg_path = STYLETTS2_DIR / "Configs" / "config_sindhi_ft.yml"
 if not cfg_path.exists():
     cfg_path = Path("/content/sindhi-tts/configs/styletts2_sindhi.yml")
 cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))

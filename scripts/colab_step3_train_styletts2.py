@@ -1,14 +1,14 @@
 """Colab Step 3 (L4 24GB or A100 40GB GPU):
-Warm-started StyleTTS2 fine-tuning (Stage 1 + Stage 2) on 24 kHz Male + Female
-Rasa Sindhi studio dataset (~18 hours, 12,000 clips).
+Warm-started StyleTTS2 fine-tuning (`train_finetune_accelerate.py`) on 24 kHz
+Male + Female Rasa Sindhi studio dataset (~18 hours, 12,000 clips).
 
 Features:
 - Sets TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 for PyTorch 2.6+ compatibility.
-- Extracts prepared 24 kHz dataset to fast local NVMe (`/content/sindhi_tts_data`).
-- Auto-downloads pretrained StyleTTS2-LibriTTS checkpoint (`epochs_2nd_00020.pth`)
-  once to Google Drive cache for fast transfer learning.
-- Uses our fine-tuned Sindhi AuxiliaryASR aligner if present.
-- Auto-resumes from existing Stage 1 / Stage 2 Drive checkpoints on disconnect.
+- Uses HiFi-GAN 24 kHz decoder matching `yl4579/StyleTTS2-LibriTTS/epochs_2nd_00020.pth`
+  for fast transfer learning AND clean ONNX export (GPU + CPU-only).
+- Patches `train_finetune_accelerate.py` with `ignore_modules=['text_aligner']`
+  during LibriTTS warm-start so our trained Sindhi AuxiliaryASR aligner is preserved.
+- Auto-resumes from the latest Drive checkpoint (`epoch_2nd_*.pth`) if interrupted.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ from pathlib import Path
 
 import yaml
 
-# PyTorch 2.6+ compatibility for legacy StyleTTS2 checkpoints
 os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 
 # 1. Install StyleTTS2 dependencies
@@ -59,7 +58,7 @@ assert DRIVE_ROOT.exists(), "Google Drive not mounted."
 DATA_TAR = DRIVE_ROOT / "sindhi_tts_datasets" / "rasa_24k_styletts2" / "rasa_24k_styletts2.tar"
 assert DATA_TAR.exists(), f"Missing prepared dataset archive: {DATA_TAR}. Run Step 1 first."
 
-# 2. Extract dataset to fast local NVMe
+# 2. Extract dataset to fast local NVMe if not already present
 LOCAL_DATA = Path("/content/sindhi_tts_data")
 if not (LOCAL_DATA / "train_list.txt").exists():
     print("Extracting 24 kHz Sindhi dataset to local NVMe...", flush=True)
@@ -76,13 +75,33 @@ print(
     flush=True,
 )
 
-# 3. Clone yl4579/StyleTTS2
+# 3. Clone yl4579/StyleTTS2 (or reset train_finetune_accelerate.py cleanly before patching)
 STYLETTS2_DIR = Path("/content/StyleTTS2")
 if not STYLETTS2_DIR.exists():
     subprocess.check_call([
         "git", "clone", "--depth", "1",
         "https://github.com/yl4579/StyleTTS2.git", str(STYLETTS2_DIR),
     ])
+else:
+    subprocess.check_call(["git", "checkout", "--", "train_finetune_accelerate.py"], cwd=str(STYLETTS2_DIR))
+
+# Patch train_finetune_accelerate.py to preserve our trained Sindhi text_aligner when warm-starting from LibriTTS
+ft_path = STYLETTS2_DIR / "train_finetune_accelerate.py"
+ft_code = ft_path.read_text(encoding="utf-8")
+old_load = (
+    "    if load_pretrained:\n"
+    "        model, optimizer, start_epoch, iters = load_checkpoint(model,  optimizer, config['pretrained_model'],\n"
+    "                                    load_only_params=config.get('load_only_params', True))"
+)
+new_load = (
+    "    if load_pretrained:\n"
+    "        _ignore_mods = ['text_aligner'] if ('LibriTTS' in str(config['pretrained_model']) or 'pretrained_styletts2' in str(config['pretrained_model'])) else []\n"
+    "        print(f'Loading pretrained checkpoint {config[\"pretrained_model\"]} (ignore_modules={_ignore_mods})', flush=True)\n"
+    "        model, optimizer, start_epoch, iters = load_checkpoint(model,  optimizer, config['pretrained_model'],\n"
+    "                                    load_only_params=config.get('load_only_params', True), ignore_modules=_ignore_mods)"
+)
+assert old_load in ft_code, "Expected load_checkpoint block not found in train_finetune_accelerate.py"
+ft_path.write_text(ft_code.replace(old_load, new_load, 1), encoding="utf-8")
 
 # 4. Download pretrained LibriTTS checkpoint (warm-start) once to Google Drive cache
 PRETRAIN_DRIVE_DIR = DRIVE_ROOT / "sindhi_tts_runs" / "pretrained_styletts2"
@@ -104,32 +123,41 @@ REPO_CONFIG = REPO_DIR / "configs" / "styletts2_sindhi.yml"
 assert REPO_CONFIG.exists(), f"Missing repo config at {REPO_CONFIG}"
 cfg = yaml.safe_load(REPO_CONFIG.read_text(encoding="utf-8"))
 
-cfg["pretrained_model"] = str(LIBRITTS_CKPT)
 cfg["model_params"]["multispeaker"] = num_speakers > 1
+
+# Auto-resume from latest Sindhi checkpoint if already present on Drive; else warm-start from LibriTTS
+LOG_DIR = Path(cfg["log_dir"])
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+existing_ckpts = sorted(LOG_DIR.glob("epoch_2nd_*.pth"))
+if existing_ckpts:
+    cfg["pretrained_model"] = str(existing_ckpts[-1])
+    cfg["load_only_params"] = False
+    print(f"Resuming Sindhi StyleTTS2 from Drive checkpoint: {existing_ckpts[-1]}", flush=True)
+else:
+    cfg["pretrained_model"] = str(LIBRITTS_CKPT)
+    cfg["load_only_params"] = True
+    print(f"Warm-starting Sindhi StyleTTS2 from LibriTTS: {LIBRITTS_CKPT}", flush=True)
 
 aux_asr_best = DRIVE_ROOT / "sindhi_tts_runs" / "aux_asr" / "epoch_best.pth"
 if aux_asr_best.exists():
     cfg["ASR_path"] = str(aux_asr_best)
-    print(f"Using custom Sindhi AuxiliaryASR aligner: {aux_asr_best}", flush=True)
+    print(f"Using trained Sindhi AuxiliaryASR aligner: {aux_asr_best}", flush=True)
 else:
     cfg["ASR_path"] = str(STYLETTS2_DIR / "Utils" / "ASR" / "epoch_00080.pth")
-    print("Using default StyleTTS2 AuxiliaryASR aligner.", flush=True)
+    print("Custom Sindhi AuxiliaryASR not found; using default aligner.", flush=True)
 
-# Auto-scale batch size to GPU VRAM (T4=16GB -> 8, L4=24GB -> 16, A100=40GB+ -> 24)
+# Tune batch size for 24 GB L4 vs 40 GB A100 (SLM discriminator needs VRAM headroom)
 if vram_gb < 18:
-    cfg["batch_size"] = 8
+    cfg["batch_size"] = 4
     cfg["max_len"] = 300
 elif vram_gb < 32:
-    cfg["batch_size"] = 16
+    cfg["batch_size"] = 8
     cfg["max_len"] = 400
 else:
-    cfg["batch_size"] = 24
+    cfg["batch_size"] = 16
     cfg["max_len"] = 450
 
-LOG_DIR = Path(cfg["log_dir"])
-LOG_DIR.mkdir(parents=True, exist_ok=True)
-
-RUN_CFG_PATH = STYLETTS2_DIR / "Configs" / "config_sindhi_run.yml"
+RUN_CFG_PATH = STYLETTS2_DIR / "Configs" / "config_sindhi_ft.yml"
 with RUN_CFG_PATH.open("w", encoding="utf-8") as f:
     yaml.safe_dump(cfg, f, sort_keys=False)
 
@@ -137,43 +165,28 @@ env = os.environ.copy()
 env["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 env["PYTHONUNBUFFERED"] = "1"
 
-
-def _run_streaming(cmd: list[str], cwd: Path) -> None:
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        print(line, end="", flush=True)
-    rc = proc.wait()
-    if rc != 0:
-        raise subprocess.CalledProcessError(rc, cmd)
-
-
-# 6. Run Stage 1 (skip if first_stage.pth already exists on Drive)
-first_stage_ckpt = LOG_DIR / cfg["first_stage_path"]
-if not first_stage_ckpt.exists():
-    print("=== Starting StyleTTS2 Stage 1 Training ===", flush=True)
-    _run_streaming(
-        ["accelerate", "launch", "--mixed_precision=fp16", "train_first.py", "--config_path", str(RUN_CFG_PATH)],
-        STYLETTS2_DIR,
-    )
-    stage1_ckpts = sorted(LOG_DIR.glob("epoch_1st_*.pth"))
-    if stage1_ckpts and not first_stage_ckpt.exists():
-        shutil.copy2(stage1_ckpts[-1], first_stage_ckpt)
-else:
-    print(f"Stage 1 checkpoint already exists: {first_stage_ckpt}. Proceeding to Stage 2.", flush=True)
-
-# 7. Run Stage 2 (Style Diffusion + Prosody + Adversarial Polish)
-print("=== Starting StyleTTS2 Stage 2 Training ===", flush=True)
-_run_streaming(
-    [sys.executable, "train_second.py", "--config_path", str(RUN_CFG_PATH)],
-    STYLETTS2_DIR,
+print("=== Starting StyleTTS2 Warm-Started Fine-Tuning (HiFi-GAN 24 kHz) ===", flush=True)
+cmd = [
+    "accelerate", "launch",
+    "--mixed_precision=fp16",
+    "--num_processes=1",
+    "train_finetune_accelerate.py",
+    "--config_path", str(RUN_CFG_PATH),
+]
+proc = subprocess.Popen(
+    cmd,
+    cwd=str(STYLETTS2_DIR),
+    env=env,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+    bufsize=1,
 )
-print(f"=== StyleTTS2 Training Complete! Checkpoints saved in {LOG_DIR} ===", flush=True)
+assert proc.stdout is not None
+for line in proc.stdout:
+    print(line, end="", flush=True)
+rc = proc.wait()
+if rc != 0:
+    raise subprocess.CalledProcessError(rc, cmd)
+
+print(f"=== StyleTTS2 Fine-Tuning Complete! Checkpoints saved in {LOG_DIR} ===", flush=True)
