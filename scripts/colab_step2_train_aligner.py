@@ -1,15 +1,14 @@
-"""Colab Step 2 (L4 GPU, ~2-4 compute units):
+"""Colab Step 2 (L4 GPU, ~2 compute units):
 Fine-tune StyleTTS2's AuxiliaryASR text aligner on our 24 kHz Sindhi IPA dataset.
 
 Matches `StyleTTS2/Utils/ASR/config.yml` (n_token=178, hidden_dim=256,
-token_embedding_dim=512) verbatim and uses our locked 178-token IPA table so
-StyleTTS2 Stage 1 & 2 get crisp frame-level duration alignment for Sindhi
-implosives (ɓ ʄ ɗ ɠ), retroflexes, and aspirates.
+token_embedding_dim=512) verbatim and patches AuxiliaryASR/meldataset.py to
+consume pre-phonemized Sindhi IPA strings with our locked 178-token table
+(bypassing English g2p_en).
 """
 
 from __future__ import annotations
 
-import csv
 import os
 import shutil
 import subprocess
@@ -25,13 +24,13 @@ os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 # 1. Dependencies & GPU check
 subprocess.check_call([
     sys.executable, "-m", "pip", "install", "-q",
-    "soundfile", "librosa", "pyyaml", "munch", "einops", "nltk", "tensorboard",
+    "soundfile", "librosa", "pyyaml", "munch", "einops", "nltk", "tensorboard", "click",
 ])
 
 import torch
 
 assert torch.cuda.is_available(), "GPU required for AuxiliaryASR fine-tuning (use L4 or T4)."
-print(f"GPU: {torch.cuda.get_device_name(0)} | VRAM: {torch.cuda.get_device_properties(0).total_memory / 1e9:.1f} GB")
+print(f"GPU: {torch.cuda.get_device_name(0)} | VRAM: {torch.cuda.get_device_properties(0).total_memory / 1e9:.1f} GB", flush=True)
 
 # Extract latest sindhi-tts repo if uploaded
 REPO_DIR = Path("/content/sindhi-tts")
@@ -42,8 +41,6 @@ if TAR_SRC.exists():
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
-from sindhi_tts.text.symbols import SYMBOL_TO_ID
-
 DRIVE_ROOT = Path("/content/drive/MyDrive")
 assert DRIVE_ROOT.exists(), "Google Drive not mounted."
 
@@ -52,7 +49,7 @@ assert DATA_TAR.exists(), f"Run colab_step1_prep_dataset.py first (missing {DATA
 
 LOCAL_DATA = Path("/content/sindhi_tts_data")
 if not (LOCAL_DATA / "train_list.txt").exists():
-    print("Extracting 24 kHz dataset to fast local NVMe...")
+    print("Extracting 24 kHz dataset to fast local NVMe...", flush=True)
     subprocess.check_call(["tar", "-xf", str(DATA_TAR), "-C", "/content"])
     if Path("/content/rasa_24k_styletts2").exists() and not LOCAL_DATA.exists():
         shutil.move("/content/rasa_24k_styletts2", str(LOCAL_DATA))
@@ -61,19 +58,15 @@ if not (LOCAL_DATA / "train_list.txt").exists():
 ASR_DIR = Path("/content/AuxiliaryASR")
 if not ASR_DIR.exists():
     subprocess.check_call(["git", "clone", "--depth", "1", "https://github.com/yl4579/AuxiliaryASR.git", str(ASR_DIR)])
+else:
+    # Ensure clean meldataset.py before re-patching
+    subprocess.check_call(["git", "checkout", "--", "meldataset.py"], cwd=str(ASR_DIR))
 
 STYLETTS2_DIR = Path("/content/StyleTTS2")
 if not STYLETTS2_DIR.exists():
     subprocess.check_call(["git", "clone", "--depth", "1", "https://github.com/yl4579/StyleTTS2.git", str(STYLETTS2_DIR)])
 
-# 3. Write locked 178-token word_index_dict.txt matching StyleTTS2/text_utils.py
-word_dict_path = ASR_DIR / "word_index_dict_sindhi.txt"
-with word_dict_path.open("w", encoding="utf-8", newline="\n") as f:
-    writer = csv.writer(f, quoting=csv.QUOTE_ALL)
-    for sym, idx in SYMBOL_TO_ID.items():
-        writer.writerow([sym, idx])
-
-# 4. Prepare AuxiliaryASR train/val lists (`full_wav_path|ipa|speaker_id`)
+# 3. Prepare AuxiliaryASR train/val lists (`full_wav_path|ipa|speaker_id`)
 def _rewrite_for_aux_asr(src: Path, dst: Path, wav_root: Path) -> None:
     lines_out = []
     for line in src.read_text(encoding="utf-8").splitlines():
@@ -88,23 +81,29 @@ def _rewrite_for_aux_asr(src: Path, dst: Path, wav_root: Path) -> None:
 _rewrite_for_aux_asr(LOCAL_DATA / "train_list.txt", ASR_DIR / "Data" / "sindhi_train.txt", LOCAL_DATA / "wavs")
 _rewrite_for_aux_asr(LOCAL_DATA / "val_list.txt", ASR_DIR / "Data" / "sindhi_val.txt", LOCAL_DATA / "wavs")
 
-# 5. Patch AuxiliaryASR meldataset.py so character-level IPA strings are tokenized directly
-# (without running English g2p / whitespace splitting)
+# 4. Patch AuxiliaryASR meldataset.py:
+#    - Remove English `from g2p_en import G2p` and pass IPA strings through unchanged
+#    - Use our locked 178-token StyleTTS2 TextCleaner
 melds_path = ASR_DIR / "meldataset.py"
 melds_code = melds_path.read_text(encoding="utf-8")
-if "SINDHI_IPA_PATCHED" not in melds_code:
-    # Ensure TextCleaner maps every IPA char directly using our 178-token dict
-    patch_snippet = (
-        "# SINDHI_IPA_PATCHED\n"
-        "from sindhi_tts.text.symbols import TextCleaner as _SindhiTextCleaner\n"
-    )
-    melds_code = patch_snippet + melds_code
-    # Replace TextCleaner instantiation if present so char-level IPA works out-of-the-box
-    melds_code = melds_code.replace("self.text_cleaner = TextCleaner(word_index_dict_path)", "self.text_cleaner = _SindhiTextCleaner()")
-    melds_code = melds_code.replace("self.text_cleaner = TextCleaner()", "self.text_cleaner = _SindhiTextCleaner()")
-    melds_path.write_text(melds_code, encoding="utf-8")
+melds_code = melds_code.replace(
+    "from g2p_en import G2p",
+    "from sindhi_tts.text.symbols import TextCleaner as _SindhiTextCleaner\n"
+    "class G2p:\n"
+    "    def __call__(self, text):\n"
+    "        return list(text)\n",
+)
+melds_code = melds_code.replace(
+    "self.text_cleaner = TextCleaner(dict_path)",
+    "self.text_cleaner = _SindhiTextCleaner()",
+)
+melds_code = melds_code.replace(
+    "ps = self.g2p(text.replace('-', ' '))",
+    "ps = list(text)",
+)
+melds_path.write_text(melds_code, encoding="utf-8")
 
-# 6. Load StyleTTS2's exact ASR model_params (hidden_dim=256, token_embedding_dim=512, n_token=178)
+# 5. Load StyleTTS2's exact ASR model_params (hidden_dim=256, token_embedding_dim=512, n_token=178)
 base_asr_cfg_path = STYLETTS2_DIR / "Utils" / "ASR" / "config.yml"
 base_asr_cfg = yaml.safe_load(base_asr_cfg_path.read_text(encoding="utf-8"))
 model_params = base_asr_cfg.get("model_params", {
@@ -121,19 +120,20 @@ asr_cfg = {
     "log_dir": str(OUT_DRIVE_ASR),
     "save_freq": 5,
     "device": "cuda",
-    "epochs": 25,
+    "epochs": 20,
     "batch_size": 32,
     "pretrained_model": str(STYLETTS2_DIR / "Utils" / "ASR" / "epoch_00080.pth"),
     "train_data": str(ASR_DIR / "Data" / "sindhi_train.txt"),
     "val_data": str(ASR_DIR / "Data" / "sindhi_val.txt"),
-    "word_index_dict_path": str(word_dict_path),
-    "phonemize": False,
-    "preprocess_params": {
+    "preprocess_parasm": {
         "sr": 24000,
         "spect_params": {
             "n_fft": 2048,
             "win_length": 1200,
             "hop_length": 300,
+        },
+        "mel_params": {
+            "n_mels": 80,
         },
     },
     "model_params": model_params,
@@ -149,15 +149,26 @@ with cfg_path.open("w", encoding="utf-8") as f:
 env = os.environ.copy()
 env["PYTHONPATH"] = f"{REPO_DIR}:{ASR_DIR}:" + env.get("PYTHONPATH", "")
 env["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+env["PYTHONUNBUFFERED"] = "1"
 
-print(f"Starting AuxiliaryASR fine-tuning (25 epochs) -> {OUT_DRIVE_ASR}", flush=True)
-subprocess.check_call(
+print(f"Starting AuxiliaryASR fine-tuning (20 epochs) -> {OUT_DRIVE_ASR}", flush=True)
+proc = subprocess.Popen(
     [sys.executable, "train.py", "--config_path", str(cfg_path)],
     cwd=str(ASR_DIR),
     env=env,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+    bufsize=1,
 )
+assert proc.stdout is not None
+for line in proc.stdout:
+    print(line, end="", flush=True)
+rc = proc.wait()
+if rc != 0:
+    raise subprocess.CalledProcessError(rc, ["train.py"])
 
 ckpts = sorted(OUT_DRIVE_ASR.glob("epoch_*.pth"))
 if ckpts:
     shutil.copy2(ckpts[-1], OUT_DRIVE_ASR / "epoch_best.pth")
-    print(f"Saved best Sindhi AuxiliaryASR aligner: {OUT_DRIVE_ASR / 'epoch_best.pth'}")
+    print(f"Saved best Sindhi AuxiliaryASR aligner: {OUT_DRIVE_ASR / 'epoch_best.pth'}", flush=True)

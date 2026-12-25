@@ -135,15 +135,34 @@ with RUN_CFG_PATH.open("w", encoding="utf-8") as f:
 
 env = os.environ.copy()
 env["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+env["PYTHONUNBUFFERED"] = "1"
+
+
+def _run_streaming(cmd: list[str], cwd: Path) -> None:
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+    rc = proc.wait()
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd)
+
 
 # 6. Run Stage 1 (skip if first_stage.pth already exists on Drive)
 first_stage_ckpt = LOG_DIR / cfg["first_stage_path"]
 if not first_stage_ckpt.exists():
     print("=== Starting StyleTTS2 Stage 1 Training ===", flush=True)
-    subprocess.check_call(
+    _run_streaming(
         ["accelerate", "launch", "--mixed_precision=fp16", "train_first.py", "--config_path", str(RUN_CFG_PATH)],
-        cwd=str(STYLETTS2_DIR),
-        env=env,
+        STYLETTS2_DIR,
     )
     stage1_ckpts = sorted(LOG_DIR.glob("epoch_1st_*.pth"))
     if stage1_ckpts and not first_stage_ckpt.exists():
@@ -153,9 +172,8 @@ else:
 
 # 7. Run Stage 2 (Style Diffusion + Prosody + Adversarial Polish)
 print("=== Starting StyleTTS2 Stage 2 Training ===", flush=True)
-subprocess.check_call(
+_run_streaming(
     [sys.executable, "train_second.py", "--config_path", str(RUN_CFG_PATH)],
-    cwd=str(STYLETTS2_DIR),
-    env=env,
+    STYLETTS2_DIR,
 )
 print(f"=== StyleTTS2 Training Complete! Checkpoints saved in {LOG_DIR} ===", flush=True)
