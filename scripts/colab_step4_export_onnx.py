@@ -7,6 +7,7 @@ optional INT8 dynamic quantization for fast CPU inference.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,8 @@ from pathlib import Path
 
 import numpy as np
 import yaml
+
+os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 
 subprocess.check_call([
     sys.executable, "-m", "pip", "install", "-q",

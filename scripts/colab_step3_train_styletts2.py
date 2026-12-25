@@ -1,13 +1,14 @@
 """Colab Step 3 (L4 24GB or A100 40GB GPU):
-Warm-started StyleTTS2 fine-tuning (Stage 1 + Stage 2) on 24 kHz Perso-Arabic Sindhi.
+Warm-started StyleTTS2 fine-tuning (Stage 1 + Stage 2) on 24 kHz Male + Female
+Rasa Sindhi studio dataset (~18 hours, 12,000 clips).
 
 Features:
-- Copies dataset archive to fast local NVMe (`/content/sindhi_tts_data`).
-- Auto-downloads StyleTTS2 LibriTTS pretrained checkpoint (`epochs_2nd_00020.pth`),
-  JDC pitch extractor, and Multilingual PL-BERT (or fallback PL-BERT) if missing.
-- Automatically detects single-speaker vs multi-speaker from `dataset_stats.json`.
-- Saves checkpoints every 2 epochs directly to Google Drive and resumes cleanly
-  if Colab disconnects.
+- Sets TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 for PyTorch 2.6+ compatibility.
+- Extracts prepared 24 kHz dataset to fast local NVMe (`/content/sindhi_tts_data`).
+- Auto-downloads pretrained StyleTTS2-LibriTTS checkpoint (`epochs_2nd_00020.pth`)
+  once to Google Drive cache for fast transfer learning.
+- Uses our fine-tuned Sindhi AuxiliaryASR aligner if present.
+- Auto-resumes from existing Stage 1 / Stage 2 Drive checkpoints on disconnect.
 """
 
 from __future__ import annotations
@@ -17,25 +18,40 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import yaml
 
+# PyTorch 2.6+ compatibility for legacy StyleTTS2 checkpoints
+os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+
 # 1. Install StyleTTS2 dependencies
 subprocess.check_call([
     sys.executable, "-m", "pip", "install", "-q",
-    "SoundFile", "torchaudio", "munch", "torch", "pydub", "pyyaml", "librosa",
-    "nltk", "matplotlib", "accelerate", "transformers", "einops", "einops-exts",
-    "tqdm", "typing-extensions", "scipy", "huggingface_hub",
+    "SoundFile", "munch", "pydub", "pyyaml", "librosa", "nltk", "matplotlib",
+    "accelerate", "transformers", "einops", "einops-exts", "tqdm",
+    "typing-extensions", "scipy", "huggingface_hub", "tensorboard",
 ])
 
+import nltk
 import torch
-from huggingface_hub import hf_hub_download, snapshot_download
+from huggingface_hub import hf_hub_download
+
+nltk.download("punkt", quiet=True)
+nltk.download("punkt_tab", quiet=True)
 
 assert torch.cuda.is_available(), "CUDA GPU required (allocate Colab L4 or A100)."
 props = torch.cuda.get_device_properties(0)
 vram_gb = props.total_memory / 1e9
-print(f"Connected GPU: {props.name} | VRAM: {vram_gb:.1f} GB")
+print(f"Connected GPU: {props.name} | VRAM: {vram_gb:.1f} GB", flush=True)
+
+# Extract latest sindhi-tts repo if uploaded
+REPO_DIR = Path("/content/sindhi-tts")
+TAR_SRC = Path("/content/sindhi-tts-src.tar.gz")
+if TAR_SRC.exists():
+    with tarfile.open(TAR_SRC, "r:gz") as tf:
+        tf.extractall("/content")
 
 DRIVE_ROOT = Path("/content/drive/MyDrive")
 assert DRIVE_ROOT.exists(), "Google Drive not mounted."
@@ -43,31 +59,38 @@ assert DRIVE_ROOT.exists(), "Google Drive not mounted."
 DATA_TAR = DRIVE_ROOT / "sindhi_tts_datasets" / "rasa_24k_styletts2" / "rasa_24k_styletts2.tar"
 assert DATA_TAR.exists(), f"Missing prepared dataset archive: {DATA_TAR}. Run Step 1 first."
 
-# 2. Extract dataset to local NVMe
+# 2. Extract dataset to fast local NVMe
 LOCAL_DATA = Path("/content/sindhi_tts_data")
 if not (LOCAL_DATA / "train_list.txt").exists():
-    print("Extracting 24 kHz Sindhi dataset to local NVMe...")
+    print("Extracting 24 kHz Sindhi dataset to local NVMe...", flush=True)
     subprocess.check_call(["tar", "-xf", str(DATA_TAR), "-C", "/content"])
     if Path("/content/rasa_24k_styletts2").exists() and not LOCAL_DATA.exists():
         shutil.move("/content/rasa_24k_styletts2", str(LOCAL_DATA))
 
 stats_path = LOCAL_DATA / "dataset_stats.json"
 stats = json.loads(stats_path.read_text(encoding="utf-8")) if stats_path.exists() else {}
-num_speakers = int(stats.get("num_speakers", 1))
-print(f"Dataset stats: clips={stats.get('total_clips')}, speakers={num_speakers}, hours={stats.get('total_hours')}")
+num_speakers = int(stats.get("num_speakers", 2))
+print(
+    f"Dataset stats: clips={stats.get('total_clips')}, speakers={num_speakers}, "
+    f"hours={stats.get('total_hours')}",
+    flush=True,
+)
 
 # 3. Clone yl4579/StyleTTS2
 STYLETTS2_DIR = Path("/content/StyleTTS2")
 if not STYLETTS2_DIR.exists():
-    subprocess.check_call(["git", "clone", "--depth", "1", "https://github.com/yl4579/StyleTTS2.git", str(STYLETTS2_DIR)])
+    subprocess.check_call([
+        "git", "clone", "--depth", "1",
+        "https://github.com/yl4579/StyleTTS2.git", str(STYLETTS2_DIR),
+    ])
 
-# 4. Download pretrained LibriTTS checkpoint (warm-start) to Drive cache so we download once
+# 4. Download pretrained LibriTTS checkpoint (warm-start) once to Google Drive cache
 PRETRAIN_DRIVE_DIR = DRIVE_ROOT / "sindhi_tts_runs" / "pretrained_styletts2"
 PRETRAIN_DRIVE_DIR.mkdir(parents=True, exist_ok=True)
 LIBRITTS_CKPT = PRETRAIN_DRIVE_DIR / "epochs_2nd_00020.pth"
 
 if not LIBRITTS_CKPT.exists():
-    print("Downloading pretrained StyleTTS2-LibriTTS checkpoint for warm-start...")
+    print("Downloading pretrained StyleTTS2-LibriTTS checkpoint for warm-start...", flush=True)
     downloaded = hf_hub_download(
         repo_id="yl4579/StyleTTS2-LibriTTS",
         filename="Models/LibriTTS/epochs_2nd_00020.pth",
@@ -76,22 +99,21 @@ if not LIBRITTS_CKPT.exists():
     if Path(downloaded) != LIBRITTS_CKPT:
         shutil.copy2(downloaded, LIBRITTS_CKPT)
 
-# 5. Load our repo's base config and adapt paths + batch size to GPU VRAM
-REPO_CONFIG = Path("/content/sindhi-tts/configs/styletts2_sindhi.yml")
-assert REPO_CONFIG.exists(), f"Upload repo config to {REPO_CONFIG} first."
+# 5. Load base config and adapt paths + batch size to GPU VRAM
+REPO_CONFIG = REPO_DIR / "configs" / "styletts2_sindhi.yml"
+assert REPO_CONFIG.exists(), f"Missing repo config at {REPO_CONFIG}"
 cfg = yaml.safe_load(REPO_CONFIG.read_text(encoding="utf-8"))
 
 cfg["pretrained_model"] = str(LIBRITTS_CKPT)
 cfg["model_params"]["multispeaker"] = num_speakers > 1
 
-# Use our fine-tuned Sindhi AuxiliaryASR aligner if available, else fall back to default
 aux_asr_best = DRIVE_ROOT / "sindhi_tts_runs" / "aux_asr" / "epoch_best.pth"
 if aux_asr_best.exists():
     cfg["ASR_path"] = str(aux_asr_best)
-    print(f"Using custom Sindhi AuxiliaryASR aligner: {aux_asr_best}")
+    print(f"Using custom Sindhi AuxiliaryASR aligner: {aux_asr_best}", flush=True)
 else:
     cfg["ASR_path"] = str(STYLETTS2_DIR / "Utils" / "ASR" / "epoch_00080.pth")
-    print("Custom Sindhi AuxiliaryASR not found; using default pretrained aligner.")
+    print("Using default StyleTTS2 AuxiliaryASR aligner.", flush=True)
 
 # Auto-scale batch size to GPU VRAM (T4=16GB -> 8, L4=24GB -> 16, A100=40GB+ -> 24)
 if vram_gb < 18:
@@ -104,35 +126,36 @@ else:
     cfg["batch_size"] = 24
     cfg["max_len"] = 450
 
-# Check if we are resuming from an existing Drive checkpoint
 LOG_DIR = Path(cfg["log_dir"])
 LOG_DIR.mkdir(parents=True, exist_ok=True)
-existing_1st = sorted(LOG_DIR.glob("epoch_1st_*.pth"))
-existing_2nd = sorted(LOG_DIR.glob("epoch_2nd_*.pth"))
 
 RUN_CFG_PATH = STYLETTS2_DIR / "Configs" / "config_sindhi_run.yml"
 with RUN_CFG_PATH.open("w", encoding="utf-8") as f:
     yaml.safe_dump(cfg, f, sort_keys=False)
 
-# 6. Run Stage 1 (skip if first_stage.pth already exists)
+env = os.environ.copy()
+env["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+
+# 6. Run Stage 1 (skip if first_stage.pth already exists on Drive)
 first_stage_ckpt = LOG_DIR / cfg["first_stage_path"]
 if not first_stage_ckpt.exists():
-    print("=== Starting StyleTTS2 Stage 1 Training ===")
+    print("=== Starting StyleTTS2 Stage 1 Training ===", flush=True)
     subprocess.check_call(
         ["accelerate", "launch", "--mixed_precision=fp16", "train_first.py", "--config_path", str(RUN_CFG_PATH)],
         cwd=str(STYLETTS2_DIR),
+        env=env,
     )
-    # Copy final Stage 1 checkpoint to first_stage.pth if not already saved there
     stage1_ckpts = sorted(LOG_DIR.glob("epoch_1st_*.pth"))
     if stage1_ckpts and not first_stage_ckpt.exists():
         shutil.copy2(stage1_ckpts[-1], first_stage_ckpt)
 else:
-    print(f"Stage 1 checkpoint already exists: {first_stage_ckpt}. Proceeding to Stage 2.")
+    print(f"Stage 1 checkpoint already exists: {first_stage_ckpt}. Proceeding to Stage 2.", flush=True)
 
 # 7. Run Stage 2 (Style Diffusion + Prosody + Adversarial Polish)
-print("=== Starting StyleTTS2 Stage 2 Training ===")
+print("=== Starting StyleTTS2 Stage 2 Training ===", flush=True)
 subprocess.check_call(
     [sys.executable, "train_second.py", "--config_path", str(RUN_CFG_PATH)],
     cwd=str(STYLETTS2_DIR),
+    env=env,
 )
-print(f"=== StyleTTS2 Training Complete! Checkpoints in {LOG_DIR} ===")
+print(f"=== StyleTTS2 Training Complete! Checkpoints saved in {LOG_DIR} ===", flush=True)

@@ -3,8 +3,8 @@ first_stage_path: "first_stage.pth"
 save_freq: 2
 log_interval: 25
 device: "cuda"
-epochs_1st: 30
-epochs_2nd: 40
+epochs_1st: 20
+epochs_2nd: 25
 batch_size: 16
 max_len: 400
 pretrained_model: "/content/StyleTTS2/Models/LibriTTS/epochs_2nd_00020.pth"
