@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Data, audio, and model artifacts
+data/raw/
+data/processed/
+data/wavs/
+checkpoints/
+models/
+outputs/
+*.wav
+*.flac
+*.mp3
+*.ogg
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.bin
+*.safetensors
+*.npy
+
+# Notebooks / Logs
+.ipynb_checkpoints/
+logs/
+runs/
+wandb/
+
+# Secrets / Environment
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+token.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
