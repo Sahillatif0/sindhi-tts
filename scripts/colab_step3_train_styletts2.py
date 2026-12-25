@@ -25,13 +25,27 @@ import yaml
 
 os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 
-# 1. Install StyleTTS2 dependencies
+# 1. Install StyleTTS2 dependencies (including monotonic_align Cython extension)
 subprocess.check_call([
     sys.executable, "-m", "pip", "install", "-q",
     "SoundFile", "munch", "pydub", "pyyaml", "librosa", "nltk", "matplotlib",
     "accelerate", "transformers", "einops", "einops-exts", "tqdm",
-    "typing-extensions", "scipy", "huggingface_hub", "tensorboard",
+    "typing-extensions", "scipy", "huggingface_hub", "tensorboard", "cython",
 ])
+try:
+    import monotonic_align  # noqa: F401
+except ImportError:
+    print("Installing monotonic_align...", flush=True)
+    try:
+        subprocess.check_call([
+            sys.executable, "-m", "pip", "install", "-q", "--no-build-isolation",
+            "git+https://github.com/resemble-ai/monotonic_align.git",
+        ])
+    except subprocess.CalledProcessError:
+        subprocess.check_call([
+            sys.executable, "-m", "pip", "install", "-q",
+            "git+https://github.com/resemble-ai/monotonic_align.git",
+        ])
 
 import nltk
 import torch
