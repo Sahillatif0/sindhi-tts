@@ -17,9 +17,10 @@ tmux new-session -d -s "${TMUX_NAME}" \
    echo '=== STEP 3 DONE -> STARTING STEP 4 ONNX EXPORT ===' | tee -a ${LOG_FILE} && \
    colab exec -s ${SESSION_NAME} --timeout 0 -f \$HOME/sindhi-tts/scripts/colab_step4_export_onnx.py 2>&1 | tee -a ${LOG_FILE} && \
    echo '=== STEP 4 DONE -> GENERATING EVAL SAMPLES ===' | tee -a ${LOG_FILE} && \
-   colab exec -s ${SESSION_NAME} --timeout 0 -f \$HOME/sindhi-tts/scripts/colab_eval_samples.py 2>&1 | tee -a ${LOG_FILE}; \
-   echo '=== STOPPING COLAB SESSION ${SESSION_NAME} TO PROTECT COMPUTE UNITS ===' | tee -a ${LOG_FILE}; \
-   colab stop -s ${SESSION_NAME} || true; \
-   echo '=== PIPELINE COMPLETE ===' | tee -a ${LOG_FILE}; exec bash"
+   colab exec -s ${SESSION_NAME} --timeout 0 -f \$HOME/sindhi-tts/scripts/colab_eval_samples.py 2>&1 | tee -a ${LOG_FILE} && \
+   echo '=== STOPPING COLAB SESSION ${SESSION_NAME} TO PROTECT COMPUTE UNITS ===' | tee -a ${LOG_FILE} && \
+   colab stop -s ${SESSION_NAME} || \
+   echo '=== PIPELINE STOPPED WITH ERROR (SESSION KEPT ALIVE FOR RECOVERY) ===' | tee -a ${LOG_FILE}; \
+   exec bash"
 
 echo "Launched Step 3->4->Eval->AutoStop inside tmux session '${TMUX_NAME}' on '${SESSION_NAME}' (log: ${LOG_FILE})"
