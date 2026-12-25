@@ -160,16 +160,16 @@ else:
     cfg["ASR_path"] = str(STYLETTS2_DIR / "Utils" / "ASR" / "epoch_00080.pth")
     print("Custom Sindhi AuxiliaryASR not found; using default aligner.", flush=True)
 
-# Tune batch size for 24 GB L4 vs 40 GB A100 (SLM discriminator needs VRAM headroom)
+# Tune batch size for 24 GB L4 vs 40 GB A100 (HiFi-GAN + WavLM SLM discriminator need headroom)
 if vram_gb < 18:
-    cfg["batch_size"] = 4
-    cfg["max_len"] = 300
+    cfg["batch_size"] = 2
+    cfg["max_len"] = 280
 elif vram_gb < 32:
+    cfg["batch_size"] = 4
+    cfg["max_len"] = 320
+else:
     cfg["batch_size"] = 8
     cfg["max_len"] = 400
-else:
-    cfg["batch_size"] = 16
-    cfg["max_len"] = 450
 
 RUN_CFG_PATH = STYLETTS2_DIR / "Configs" / "config_sindhi_ft.yml"
 with RUN_CFG_PATH.open("w", encoding="utf-8") as f:
@@ -178,6 +178,7 @@ with RUN_CFG_PATH.open("w", encoding="utf-8") as f:
 env = os.environ.copy()
 env["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 env["PYTHONUNBUFFERED"] = "1"
+env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 
 print("=== Starting StyleTTS2 Warm-Started Fine-Tuning (HiFi-GAN 24 kHz) ===", flush=True)
 cmd = [
