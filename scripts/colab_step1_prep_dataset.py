@@ -1,86 +1,73 @@
 """Colab Step 1 (CPU runtime, ~0 compute units):
-Prepare 24 kHz Perso-Arabic Sindhi Rasa dataset for StyleTTS2 and persist to Google Drive.
-
-Run via OCI colab-cli:
-    colab new -s tts-prep
-    colab drivemount -s tts-prep
-    colab exec -s tts-prep --timeout 0 -f scripts/colab_step1_prep_dataset.py
-    colab stop -s tts-prep
+Prepare 24 kHz Male + Female Rasa Sindhi studio dataset for StyleTTS2,
+harvest Perso-Arabic -> IPA lexicon from rasa_sindhi_5k_perso_arabic.csv,
+and persist the ready-to-train archive to Google Drive.
 """
 
 from __future__ import annotations
 
-import glob
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 # 1. Ensure dependencies are installed
 REQUIRED = ["datasets", "soundfile", "scipy", "pandas", "numpy", "pyyaml", "tqdm"]
 subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *REQUIRED])
 
-# Make sure our local sindhi_tts package is importable (uploaded to /content/sindhi-tts)
+# Always extract latest uploaded repo tarball so code updates take effect
 REPO_DIR = Path("/content/sindhi-tts")
+TAR_SRC = Path("/content/sindhi-tts-src.tar.gz")
+if TAR_SRC.exists():
+    with tarfile.open(TAR_SRC, "r:gz") as tf:
+        tf.extractall("/content")
 if REPO_DIR.exists() and str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
-from sindhi_tts.data.prepare_styletts2 import prepare_from_rasa_and_csv
+from sindhi_tts.data.prepare_styletts2 import prepare_from_rasa_full
 
 # 2. Verify Google Drive mount
 DRIVE_ROOT = Path("/content/drive/MyDrive")
 assert DRIVE_ROOT.exists(), "Google Drive is not mounted. Run `colab drivemount -s <session>` first."
 
 DRIVE_ASR_DS = DRIVE_ROOT / "sindhi_asr_datasets"
+RASA_ARROW_DRIVE = DRIVE_ASR_DS / "rasa_sindhi_16k"
+RASA_PA_CSV = DRIVE_ASR_DS / "rasa_sindhi_5k_perso_arabic.csv"
 OUT_DRIVE_DIR = DRIVE_ROOT / "sindhi_tts_datasets" / "rasa_24k_styletts2"
 LOCAL_WORK_DIR = Path("/content/rasa_24k_styletts2")
 
-# 3. Locate rasa_sindhi_5k_perso_arabic.csv on Drive
-csv_candidates = [
-    str(DRIVE_ASR_DS / "rasa_sindhi_5k_perso_arabic.csv"),
-] + sorted(glob.glob(str(DRIVE_ROOT / "**" / "rasa_sindhi_5k_perso_arabic.csv"), recursive=True))
-csv_candidates = [p for p in csv_candidates if os.path.exists(p)]
-assert csv_candidates, "Could not find rasa_sindhi_5k_perso_arabic.csv on Google Drive."
-RASA_CSV = csv_candidates[0]
-print(f"Found Perso-Arabic Rasa CSV: {RASA_CSV}")
+assert RASA_ARROW_DRIVE.exists(), f"Missing {RASA_ARROW_DRIVE}"
+assert RASA_PA_CSV.exists(), f"Missing {RASA_PA_CSV}"
 
-# 4. Locate Rasa Arrow dataset on Drive (preferring highest sample rate / >=5000 rows)
-arrow_candidates = sorted(
-    set(
-        [str(DRIVE_ASR_DS / "rasa_sindhi_16k")]
-        + [os.path.dirname(p) for p in glob.glob(str(DRIVE_ROOT / "**" / "dataset_info.json"), recursive=True)]
-        + [os.path.dirname(p) for p in glob.glob(str(DRIVE_ROOT / "**" / "*.arrow"), recursive=True)]
-    )
-)
-arrow_candidates = [
-    d for d in arrow_candidates
-    if os.path.exists(d) and "fleurs" not in d.lower() and "rasa" in d.lower()
-]
-assert arrow_candidates, f"Could not locate Rasa Arrow dataset on Drive under {DRIVE_ROOT}"
-RASA_ARROW = arrow_candidates[0]
-print(f"Found Rasa Arrow dataset: {RASA_ARROW}")
+# Default: 6,000 clips per speaker (6k Male + 6k Female = 12,000 studio clips, ~16-18 hrs)
+# Override via env MAX_CLIPS_PER_SPEAKER=0 for all ~26,320 clips.
+env_cap = int(os.environ.get("MAX_CLIPS_PER_SPEAKER", "6000"))
+max_per_spk = None if env_cap <= 0 else env_cap
 
-# 5. Build 24 kHz StyleTTS2 dataset locally on NVMe, then pack + copy to Drive
-stats = prepare_from_rasa_and_csv(
-    rasa_arrow_dir=RASA_ARROW,
-    perso_arabic_csv=RASA_CSV,
+print(f"Preparing Rasa 24 kHz StyleTTS2 dataset (max_clips_per_speaker={max_per_spk})...")
+stats = prepare_from_rasa_full(
+    rasa_arrow_dir=RASA_ARROW_DRIVE,
     output_dir=LOCAL_WORK_DIR,
-    prefer_devanagari_ipa=True,
-    val_ratio=0.05,
+    parallel_perso_arabic_csv=RASA_PA_CSV,
+    val_ratio=0.03,
     min_duration_s=0.8,
-    max_duration_s=12.0,
+    max_duration_s=13.5,
+    max_clips_per_speaker=max_per_spk,
 )
 print("=== Dataset Prep Complete ===")
 print(json.dumps(stats, ensure_ascii=False, indent=2))
 
-# Persist tarball + manifests to Drive (a single tar is 20x faster on Drive than 5000 small wavs)
+# Persist tarball + manifests + harvested lexicon to Drive
 OUT_DRIVE_DIR.mkdir(parents=True, exist_ok=True)
 tar_path = OUT_DRIVE_DIR / "rasa_24k_styletts2.tar"
+print(f"Packing tarball -> {tar_path} ...")
 subprocess.check_call(["tar", "-cf", str(tar_path), "-C", str(LOCAL_WORK_DIR.parent), LOCAL_WORK_DIR.name])
 for fname in ["train_list.txt", "val_list.txt", "OOD_texts.txt", "dataset_stats.json", "lexicon_rasa.json"]:
     src = LOCAL_WORK_DIR / fname
     if src.exists():
-        subprocess.check_call(["cp", str(src), str(OUT_DRIVE_DIR / fname)])
+        shutil.copy2(src, OUT_DRIVE_DIR / fname)
 
-print(f"Saved prepared 24 kHz StyleTTS2 archive to: {tar_path}")
+print(f"Saved prepared 24 kHz StyleTTS2 archive + harvested lexicon to: {OUT_DRIVE_DIR}")

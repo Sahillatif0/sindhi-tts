@@ -343,6 +343,175 @@ def prepare_from_rasa_and_csv(
     return stats
 
 
+def prepare_from_rasa_full(
+    rasa_arrow_dir: str | Path,
+    output_dir: str | Path,
+    *,
+    parallel_perso_arabic_csv: str | Path | None = None,
+    val_ratio: float = 0.03,
+    min_duration_s: float = 0.8,
+    max_duration_s: float = 13.5,
+    max_clips_per_speaker: int | None = 6000,
+) -> Dict[str, object]:
+    """Prepare full Male + Female AI4Bharat Rasa Sindhi Arrow dataset for StyleTTS2.
+
+    Uses exact Devanagari transcripts (which encode all short vowels + Sindhi implosives
+    explicitly) to emit vowel-accurate IPA for training, while harvesting a Perso-Arabic
+    -> IPA pronunciation lexicon from `parallel_perso_arabic_csv` for unvoweled
+    Perso-Arabic inference.
+    """
+    import glob
+    import pandas as pd
+    import soundfile as sf
+    from datasets import Dataset, DatasetDict, concatenate_datasets, load_from_disk
+
+    out = Path(output_dir)
+    wav_out = out / "wavs"
+    wav_out.mkdir(parents=True, exist_ok=True)
+
+    # 1. Harvest Perso-Arabic -> IPA lexicon from aligned CSV (e.g. rasa_sindhi_5k_perso_arabic.csv)
+    harvested_lex: Dict[str, str] = {}
+    if parallel_perso_arabic_csv is not None and Path(parallel_perso_arabic_csv).exists():
+        df_pa = pd.read_csv(parallel_perso_arabic_csv)
+        pa_col = next(
+            (c for c in ["sindhi_perso_arabic", "perso_arabic", "text_perso_arabic"] if c in df_pa.columns),
+            None,
+        )
+        dev_col = next(
+            (c for c in ["text", "text_devanagari", "devanagari"] if c in df_pa.columns),
+            None,
+        )
+        if pa_col and dev_col:
+            pairs = [
+                (str(r[pa_col]), str(r[dev_col]))
+                for _, r in df_pa.iterrows()
+                if pd.notna(r[pa_col]) and pd.notna(r[dev_col])
+            ]
+            harvested_lex = harvest_lexicon_from_parallel(pairs, min_count=1)
+            with (out / "lexicon_rasa.json").open("w", encoding="utf-8") as f:
+                json.dump(harvested_lex, f, ensure_ascii=False, indent=2)
+
+    g2p = SindhiG2P(custom_lexicon=harvested_lex)
+
+    # 2. Load Arrow shards (either DatasetDict/Dataset or individual .arrow files)
+    arrow_path = Path(rasa_arrow_dir)
+    if (arrow_path / "dataset_info.json").exists() or (arrow_path / "dataset_dict.json").exists():
+        ds = load_from_disk(str(arrow_path))
+    else:
+        arrows = sorted(glob.glob(str(arrow_path / "*.arrow")))
+        if not arrows:
+            raise FileNotFoundError(f"No Hugging Face dataset or .arrow files in {arrow_path}")
+        ds = concatenate_datasets([Dataset.from_file(f) for f in arrows])
+
+    if isinstance(ds, DatasetDict):
+        ds = ds["train"] if "train" in ds else concatenate_datasets(list(ds.values()))
+
+    text_col = next((c for c in ["text", "devanagari", "transcription"] if c in ds.column_names), None)
+    if text_col is None:
+        raise ValueError(f"Could not find transcript column in {ds.column_names}")
+
+    speaker_to_id: Dict[str, int] = {}
+    spk_written: Counter[int] = Counter()
+    style_counts: Counter[str] = Counter()
+    entries: List[Tuple[str, str, int]] = []
+    rejects: Counter[str] = Counter()
+    total_sec = 0.0
+
+    for idx in range(len(ds)):
+        row = ds[idx]
+
+        # Determine speaker (Male / Female)
+        if "gender" in row and row["gender"]:
+            spk_label = f"rasa_{str(row['gender']).strip().lower()}"
+        elif "filename" in row and row["filename"]:
+            fn = str(row["filename"])
+            spk_label = "rasa_female" if fn.startswith("SND_F") else ("rasa_male" if fn.startswith("SND_M") else "rasa_spk0")
+        else:
+            spk_label = "rasa_spk0"
+
+        if spk_label not in speaker_to_id:
+            speaker_to_id[spk_label] = len(speaker_to_id)
+        spk_id = speaker_to_id[spk_label]
+
+        if max_clips_per_speaker is not None and spk_written[spk_id] >= max_clips_per_speaker:
+            continue
+
+        raw_text = str(row[text_col] or "").strip()
+        if not raw_text:
+            rejects["empty_text"] += 1
+            continue
+
+        # Convert Devanagari (or Perso-Arabic if already Perso-Arabic) -> StyleTTS2 IPA
+        if any("\u0900" <= c <= "\u097F" for c in raw_text):
+            ipa = devanagari_to_ipa(raw_text)
+        else:
+            ipa = g2p.phonemize(normalize_sindhi_text(raw_text))
+
+        if not ipa or len(ipa) < 4 or find_oov_symbols(ipa):
+            rejects["bad_ipa"] += 1
+            continue
+
+        audio_obj = row["audio"]
+        if isinstance(audio_obj, dict) and "array" in audio_obj:
+            arr = np.asarray(audio_obj["array"], dtype=np.float32)
+            sr = int(audio_obj["sampling_rate"])
+        elif isinstance(audio_obj, dict) and audio_obj.get("bytes"):
+            import io
+
+            arr, sr = sf.read(io.BytesIO(audio_obj["bytes"]), dtype="float32")
+        elif hasattr(audio_obj, "get_all_samples"):
+            samples = audio_obj.get_all_samples()
+            arr = samples.data.cpu().numpy().astype(np.float32)
+            if arr.ndim > 1:
+                arr = arr.mean(axis=0)
+            sr = int(samples.sample_rate)
+        else:
+            rejects["bad_audio_obj"] += 1
+            continue
+
+        cleaned, reason = clean_and_resample_audio(
+            arr,
+            sr,
+            target_sr=TARGET_SR,
+            min_duration_s=min_duration_s,
+            max_duration_s=max_duration_s,
+        )
+        if cleaned is None:
+            rejects[reason or "audio_rejected"] += 1
+            continue
+
+        out_name = f"rasa_{spk_id}_{spk_written[spk_id]:06d}.wav"
+        sf.write(wav_out / out_name, cleaned, TARGET_SR, subtype="PCM_16")
+        entries.append((out_name, ipa, spk_id))
+        spk_written[spk_id] += 1
+        if "style" in row and row["style"]:
+            style_counts[str(row["style"])] += 1
+        total_sec += len(cleaned) / float(TARGET_SR)
+
+        if len(entries) % 500 == 0:
+            print(
+                f"  processed {len(entries)} clips ({total_sec / 3600.0:.2f} hrs) | speakers={dict(spk_written)}",
+                flush=True,
+            )
+
+        if (
+            max_clips_per_speaker is not None
+            and len(speaker_to_id) >= 2
+            and all(spk_written[s] >= max_clips_per_speaker for s in speaker_to_id.values())
+        ):
+            break
+
+    stats = write_styletts2_manifests(entries, out, val_ratio=val_ratio, g2p=g2p)
+    stats["total_hours"] = round(total_sec / 3600.0, 3)
+    stats["rejects"] = dict(rejects)
+    stats["speaker_map"] = speaker_to_id
+    stats["style_counts"] = dict(style_counts)
+    stats["harvested_lexicon_size"] = len(harvested_lex)
+    with (out / "dataset_stats.json").open("w", encoding="utf-8") as f:
+        json.dump(stats, f, ensure_ascii=False, indent=2)
+    return stats
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare 24 kHz Sindhi dataset for StyleTTS2.")
     sub = parser.add_subparsers(dest="mode", required=True)
