@@ -160,16 +160,16 @@ else:
     cfg["ASR_path"] = str(STYLETTS2_DIR / "Utils" / "ASR" / "epoch_00080.pth")
     print("Custom Sindhi AuxiliaryASR not found; using default aligner.", flush=True)
 
-# Tune batch size for 24 GB L4 vs 40 GB A100 (HiFi-GAN + WavLM SLM discriminator need headroom)
+# Tune batch size for 24 GB L4 vs 40 GB A100 (official StyleTTS2 HiFi-GAN FT uses bs=2 on 24GB)
 if vram_gb < 18:
     cfg["batch_size"] = 2
-    cfg["max_len"] = 280
+    cfg["max_len"] = 220
 elif vram_gb < 32:
-    cfg["batch_size"] = 4
-    cfg["max_len"] = 320
+    cfg["batch_size"] = 2
+    cfg["max_len"] = 300
 else:
-    cfg["batch_size"] = 8
-    cfg["max_len"] = 400
+    cfg["batch_size"] = 6
+    cfg["max_len"] = 380
 
 RUN_CFG_PATH = STYLETTS2_DIR / "Configs" / "config_sindhi_ft.yml"
 with RUN_CFG_PATH.open("w", encoding="utf-8") as f:
