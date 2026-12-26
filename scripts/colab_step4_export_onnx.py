@@ -10,6 +10,7 @@ Saves the full release bundle directly to Google Drive AND a compact
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import shutil
@@ -117,73 +118,89 @@ for key in model:
             model[key].load_state_dict(cleaned, strict=False)
     model[key].eval().to(device)
 
-# 3. Extract 20 validation WAVs per speaker from rasa_24k_styletts2.tar to compute clean speaker style vectors
-val_list_drive = DS_DRIVE_DIR / "val_list.txt"
-data_tar_drive = DS_DRIVE_DIR / "rasa_24k_styletts2.tar"
-assert val_list_drive.exists(), f"Missing {val_list_drive}"
+# Free the 2 GB checkpoint dict + training-only discriminators/diffusion immediately (saves ~8 GB RAM!)
+del state, params
+for unused_key in ("mpd", "msd", "wd", "diffusion", "text_aligner", "pitch_extractor"):
+    if unused_key in model:
+        del model[unused_key]
+del text_aligner, pitch_extractor
+gc.collect()
 
-target_val_rows: dict[str, list[str]] = {}
-for line in val_list_drive.read_text(encoding="utf-8").splitlines():
-    parts = line.strip().split("|")
-    if len(parts) < 3:
-        continue
-    wav_name, _, spk_id = parts[0], parts[1], parts[2]
-    lst = target_val_rows.setdefault(spk_id, [])
-    if len(lst) < 15:
-        lst.append(wav_name)
-
-needed_members = {f"rasa_24k_styletts2/wavs/{w}" for ws in target_val_rows.values() for w in ws}
-VAL_WAV_LOCAL = Path("/content/val_wavs_subset")
-VAL_WAV_LOCAL.mkdir(parents=True, exist_ok=True)
-
-print(f"Extracting {len(needed_members)} validation WAVs from Drive archive for style embeddings...", flush=True)
-with tarfile.open(str(data_tar_drive), "r") as tf:
-    for member in tf.getmembers():
-        if member.name in needed_members:
-            f_obj = tf.extractfile(member)
-            if f_obj is not None:
-                (VAL_WAV_LOCAL / Path(member.name).name).write_bytes(f_obj.read())
-
-mel_transform = torchaudio.transforms.MelSpectrogram(
-    n_mels=80, n_fft=2048, win_length=1200, hop_length=300
-).to(device)
-
-# Friendly voice names matching dataset_stats.json (0=female, 1=male)
+# 3. Load cached speaker style vectors if already extracted, else extract from validation WAVs
 SPK_LABELS = {"0": "sindhi_female", "1": "sindhi_male"}
 voices_meta: dict[str, str] = {}
 voice_tensors: dict[str, np.ndarray] = {}
 
-for spk_id, wav_names in sorted(target_val_rows.items()):
-    vecs: list[np.ndarray] = []
-    for wname in wav_names:
-        wp = VAL_WAV_LOCAL / wname
-        if not wp.exists():
+existing_voices = sorted(VOICES_DIR.glob("*.npy"))
+if len(existing_voices) >= 2:
+    for vp in existing_voices:
+        vname = vp.stem
+        voices_meta[vname] = f"voices/{vp.name}"
+        voice_tensors[vname] = np.load(vp).astype(np.float32).reshape(1, 256)
+        print(f"Loaded cached voicepack: {vname}", flush=True)
+else:
+    val_list_drive = DS_DRIVE_DIR / "val_list.txt"
+    data_tar_drive = DS_DRIVE_DIR / "rasa_24k_styletts2.tar"
+    assert val_list_drive.exists(), f"Missing {val_list_drive}"
+
+    target_val_rows: dict[str, list[str]] = {}
+    for line in val_list_drive.read_text(encoding="utf-8").splitlines():
+        parts = line.strip().split("|")
+        if len(parts) < 3:
             continue
-        wave, sr = sf.read(str(wp), dtype="float32")
-        if sr != 24000:
-            wave = librosa.resample(wave, orig_sr=sr, target_sr=24000)
-        wav_t = torch.from_numpy(wave).float().to(device)
-        mel = mel_transform(wav_t)
-        mel = (torch.log(1e-5 + mel.unsqueeze(0)) - (-4.0)) / 4.0
-        with torch.no_grad():
-            ref_s = model.style_encoder(mel.unsqueeze(1))
-            ref_p = model.predictor_encoder(mel.unsqueeze(1))
-            vec = torch.cat([ref_s, ref_p], dim=1).squeeze(0).cpu().numpy().astype(np.float32)
-        vecs.append(vec)
-    if vecs:
-        avg_vec = np.mean(np.stack(vecs, axis=0), axis=0).astype(np.float32)
-        vname = SPK_LABELS.get(spk_id, f"speaker_{spk_id}")
-        np.save(VOICES_DIR / f"{vname}.npy", avg_vec)
-        voices_meta[vname] = f"voices/{vname}.npy"
-        voice_tensors[vname] = avg_vec.reshape(1, 256)
-        print(f"Saved voicepack: {vname} (averaged from {len(vecs)} studio clips)", flush=True)
+        wav_name, _, spk_id = parts[0], parts[1], parts[2]
+        lst = target_val_rows.setdefault(spk_id, [])
+        if len(lst) < 15:
+            lst.append(wav_name)
+
+    needed_members = {f"rasa_24k_styletts2/wavs/{w}" for ws in target_val_rows.values() for w in ws}
+    VAL_WAV_LOCAL = Path("/content/val_wavs_subset")
+    VAL_WAV_LOCAL.mkdir(parents=True, exist_ok=True)
+
+    print(f"Extracting {len(needed_members)} validation WAVs from Drive archive for style embeddings...", flush=True)
+    with tarfile.open(str(data_tar_drive), "r") as tf:
+        for member in tf.getmembers():
+            if member.name in needed_members:
+                f_obj = tf.extractfile(member)
+                if f_obj is not None:
+                    (VAL_WAV_LOCAL / Path(member.name).name).write_bytes(f_obj.read())
+
+    mel_transform = torchaudio.transforms.MelSpectrogram(
+        n_mels=80, n_fft=2048, win_length=1200, hop_length=300
+    ).to(device)
+
+    for spk_id, wav_names in sorted(target_val_rows.items()):
+        vecs: list[np.ndarray] = []
+        for wname in wav_names:
+            wp = VAL_WAV_LOCAL / wname
+            if not wp.exists():
+                continue
+            wave, sr = sf.read(str(wp), dtype="float32")
+            if sr != 24000:
+                wave = librosa.resample(wave, orig_sr=sr, target_sr=24000)
+            wav_t = torch.from_numpy(wave).float().to(device)
+            mel = mel_transform(wav_t)
+            mel = (torch.log(1e-5 + mel.unsqueeze(0)) - (-4.0)) / 4.0
+            with torch.no_grad():
+                ref_s = model.style_encoder(mel.unsqueeze(1))
+                ref_p = model.predictor_encoder(mel.unsqueeze(1))
+                vec = torch.cat([ref_s, ref_p], dim=1).squeeze(0).cpu().numpy().astype(np.float32)
+            vecs.append(vec)
+        if vecs:
+            avg_vec = np.mean(np.stack(vecs, axis=0), axis=0).astype(np.float32)
+            vname = SPK_LABELS.get(spk_id, f"speaker_{spk_id}")
+            np.save(VOICES_DIR / f"{vname}.npy", avg_vec)
+            voices_meta[vname] = f"voices/{vname}.npy"
+            voice_tensors[vname] = avg_vec.reshape(1, 256)
+            print(f"Saved voicepack: {vname} (averaged from {len(vecs)} studio clips)", flush=True)
 
 
 class StyleTTS2OnnxWrapper(nn.Module):
     """Self-contained inference graph: (tokens, style_vec, speed) -> 24 kHz waveform.
 
-    Uses ONNX-friendly cumsum/broadcast monotonic alignment (no dynamic scatter_nd
-    indexing issues) so export works cleanly across PyTorch + ONNX Runtime CPU/GPU.
+    Uses pure tensor ops (no pack_padded_sequence fixed-length tracing bug for bs=1,
+    and cumsum/broadcast monotonic alignment) so ANY Sindhi sentence length works
+    dynamically in ONNX Runtime on both GPU and CPU-only machines.
     """
 
     def __init__(self, m) -> None:
@@ -194,6 +211,39 @@ class StyleTTS2OnnxWrapper(nn.Module):
         self.text_encoder = m.text_encoder
         self.decoder = m.decoder
 
+    def _run_text_encoder_bs1(self, tokens: torch.LongTensor) -> torch.FloatTensor:
+        # Batch-size-1 equivalent of TextEncoder.forward without pack_padded_sequence
+        x = self.text_encoder.embedding(tokens).transpose(1, 2)  # [1, C, T]
+        for c in self.text_encoder.cnn:
+            x = c(x)
+        x = x.transpose(1, 2)  # [1, T, C]
+        self.text_encoder.lstm.flatten_parameters()
+        x, _ = self.text_encoder.lstm(x)
+        return x.transpose(-1, -2)  # [1, C, T]
+
+    def _run_duration_encoder_bs1(
+        self,
+        d_en: torch.FloatTensor,
+        s_prosody: torch.FloatTensor,
+    ) -> torch.FloatTensor:
+        # Batch-size-1 equivalent of DurationEncoder.forward without pack_padded_sequence
+        dur_enc = self.predictor.text_encoder
+        x = d_en.permute(2, 0, 1)  # [T, 1, C]
+        s = s_prosody.unsqueeze(0).expand(x.shape[0], -1, -1)  # [T, 1, S]
+        x = torch.cat([x, s], dim=-1)  # [T, 1, C+S]
+        x = x.transpose(0, 1)  # [1, T, C+S]
+        for block in dur_enc.lstms:
+            if isinstance(block, nn.LSTM):
+                block.flatten_parameters()
+                x, _ = block(x)
+            else:
+                # AdaLayerNorm expects [B, T, C] and s [B, S] -> outputs [B, T, C]
+                x = block(x, s_prosody)
+                # Concat style back for next LSTM layer (matches DurationEncoder)
+                s_b = s_prosody.unsqueeze(1).expand(-1, x.shape[1], -1)
+                x = torch.cat([x, s_b], dim=-1)
+        return x  # [1, T, C+S]
+
     def forward(
         self,
         tokens: torch.LongTensor,
@@ -202,17 +252,17 @@ class StyleTTS2OnnxWrapper(nn.Module):
     ) -> torch.FloatTensor:
         # tokens: [1, T], style: [1, 256], speed: [1]
         seq_len = tokens.shape[1]
-        input_lengths = torch.full((1,), seq_len, dtype=torch.long, device=tokens.device)
         text_mask = torch.zeros((1, seq_len), dtype=torch.bool, device=tokens.device)
 
-        t_en = self.text_encoder(tokens, input_lengths, text_mask)
+        t_en = self._run_text_encoder_bs1(tokens)
         bert_dur = self.bert(tokens, attention_mask=(~text_mask).int())
         d_en = self.bert_encoder(bert_dur).transpose(-1, -2)
 
         s_acoustic = style[:, :128]
         s_prosody = style[:, 128:]
 
-        d = self.predictor.text_encoder(d_en, s_prosody, input_lengths, text_mask)
+        d = self._run_duration_encoder_bs1(d_en, s_prosody)
+        self.predictor.lstm.flatten_parameters()
         x, _ = self.predictor.lstm(d)
         duration = self.predictor.duration_proj(x)
         duration = torch.sigmoid(duration).sum(dim=-1) / speed
@@ -233,8 +283,10 @@ class StyleTTS2OnnxWrapper(nn.Module):
         return out.squeeze()
 
 
-# Move wrapper to CPU for clean export
+# Move wrapper to CPU and free style/predictor encoders before ONNX export
 wrapper = StyleTTS2OnnxWrapper(model).eval().to("cpu")
+del model
+gc.collect()
 
 # 4. Copy harvested Perso-Arabic lexicon
 lex_src = DS_DRIVE_DIR / "lexicon_rasa.json"
