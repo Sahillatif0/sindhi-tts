@@ -192,14 +192,17 @@ cfg["data_params"]["root_path"] = str(LOCAL_DATA / "wavs")
 cfg["data_params"]["OOD_data"] = str(LOCAL_DATA / "OOD_texts.txt")
 cfg["model_params"]["multispeaker"] = num_speakers > 1
 
-# Tune for 15 GB T4 VRAM (safe for diff_epoch=2 + joint_epoch=4 WavLM SLM)
+# Tune for 15 GB T4 VRAM (safe for diff_epoch=2 + joint_epoch=4 WavLM SLM).
+# Note: StyleTTS2's train_finetune_accelerate.py wraps models in torch.nn.DataParallel
+# across all visible GPUs automatically, so we launch with --num_processes=1 and scale
+# batch_size by num_gpus (e.g., batch_size=4 on 2x T4 => 2 per GPU).
 if vram_gb < 18:
-    cfg["batch_size"] = 2
+    cfg["batch_size"] = 2 * num_gpus
     cfg["max_len"] = 180
     cfg["slmadv_params"]["min_len"] = 140
     cfg["slmadv_params"]["max_len"] = 180
 else:
-    cfg["batch_size"] = 2
+    cfg["batch_size"] = 2 * num_gpus
     cfg["max_len"] = 220
     cfg["slmadv_params"]["min_len"] = 160
     cfg["slmadv_params"]["max_len"] = 220
@@ -212,18 +215,14 @@ env = os.environ.copy()
 env["KAGGLE_START_WALL"] = str(START_WALL)
 env["KAGGLE_MAX_TRAIN_SECONDS"] = str(MAX_TRAIN_SECONDS)
 
-# 6. Launch StyleTTS2 training (2x T4 DDP when 2 GPUs available)
+# 6. Launch StyleTTS2 training (single process; StyleTTS2 DataParallel utilizes all visible GPUs)
 cmd = [
     "accelerate", "launch",
     "--mixed_precision=fp16",
-    f"--num_processes={num_gpus}",
-]
-if num_gpus > 1:
-    cmd.append("--multi_gpu")
-cmd.extend([
+    "--num_processes=1",
     "train_finetune_accelerate.py",
     "--config_path", str(RUN_CFG_PATH),
-])
+]
 print(f"=== Launching StyleTTS2 training: {' '.join(cmd)} ===", flush=True)
 proc = subprocess.Popen(
     cmd,
