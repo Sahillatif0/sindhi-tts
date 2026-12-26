@@ -198,9 +198,9 @@ cfg["model_params"]["multispeaker"] = num_speakers > 1
 # batch_size by num_gpus (e.g., batch_size=4 on 2x T4 => 2 per GPU).
 if vram_gb < 18:
     cfg["batch_size"] = 2 * num_gpus
-    cfg["max_len"] = 180
-    cfg["slmadv_params"]["min_len"] = 140
-    cfg["slmadv_params"]["max_len"] = 180
+    cfg["max_len"] = 140
+    cfg["slmadv_params"]["min_len"] = 100
+    cfg["slmadv_params"]["max_len"] = 140
 else:
     cfg["batch_size"] = 2 * num_gpus
     cfg["max_len"] = 220
