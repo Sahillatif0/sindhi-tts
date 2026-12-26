@@ -172,21 +172,30 @@ ft_path.write_text(ft_code, encoding="utf-8")
 
 # Patch C: Run WavLMLoss in fp16 autocast (with no_grad on ground-truth wav embeddings)
 # Saves ~2.5-3.0 GB VRAM on 15 GB T4 GPUs and speeds up Tensor Core execution.
+import re as _re
 losses_path = STYLETTS2_DIR / "losses.py"
 losses_code = losses_path.read_text(encoding="utf-8")
-old_wl = (
-    "        wav_embeddings = self.wavlm(input_values=wav_16.squeeze(), output_hidden_states=True).hidden_states\n"
-    "        y_rec_embeddings = self.wavlm(input_values=y_rec_16.squeeze(), output_hidden_states=True).hidden_states"
-)
-new_wl = (
-    "        with torch.amp.autocast('cuda', dtype=torch.float16):\n"
-    "            with torch.no_grad():\n"
-    "                wav_embeddings = self.wavlm(input_values=wav_16.squeeze(), output_hidden_states=True).hidden_states\n"
-    "            y_rec_embeddings = self.wavlm(input_values=y_rec_16.squeeze(), output_hidden_states=True).hidden_states"
-)
-if old_wl in losses_code:
-    losses_path.write_text(losses_code.replace(old_wl, new_wl, 1), encoding="utf-8")
-    print("Patched WavLMLoss to use fp16 autocast + no_grad on real wav.", flush=True)
+if "torch.amp.autocast('cuda', dtype=torch.float16)" not in losses_code:
+    # Wrap the wav_embeddings and y_rec_embeddings WavLM calls regardless of spacing/blank lines
+    losses_code_new, n_sub = _re.subn(
+        r"(?m)^([ \t]*)wav_embeddings\s*=\s*self\.wavlm\(([^\n]+)\)\.hidden_states\s*\n\s*y_rec_embeddings\s*=\s*self\.wavlm\(([^\n]+)\)\.hidden_states",
+        r"\1with torch.amp.autocast('cuda', dtype=torch.float16):\n"
+        r"\1    with torch.no_grad():\n"
+        r"\1        wav_embeddings = self.wavlm(\2).hidden_states\n"
+        r"\1    y_rec_embeddings = self.wavlm(\3).hidden_states",
+        losses_code,
+        count=1,
+    )
+    if n_sub == 0:
+        # Fallback: wrap each self.wavlm(...) call individually
+        losses_code_new, n_sub = _re.subn(
+            r"(?m)^([ \t]*)(y_rec_embeddings\s*=\s*self\.wavlm\([^\n]+)$",
+            r"\1with torch.amp.autocast('cuda', dtype=torch.float16):\n\1    \2",
+            losses_code,
+        )
+    assert n_sub > 0, "Could not patch WavLMLoss in losses.py"
+    losses_path.write_text(losses_code_new, encoding="utf-8")
+    print(f"Patched WavLMLoss -> FP16 autocast (n_sub={n_sub}).", flush=True)
 
 # 5. Prepare config adapted for Kaggle T4 x2 (15 GB VRAM per GPU)
 WORK_DIR = Path("/kaggle/working")
