@@ -288,6 +288,34 @@ wrapper = StyleTTS2OnnxWrapper(model).eval().to("cpu")
 del model
 gc.collect()
 
+
+class _OnnxSafeInstanceNorm1d(nn.Module):
+    """Exact ONNX-exportable equivalent of nn.InstanceNorm1d(affine=False)."""
+
+    def __init__(self, eps: float = 1e-5) -> None:
+        super().__init__()
+        self.eps = eps
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        mean = x.mean(dim=-1, keepdim=True)
+        var = ((x - mean) ** 2).mean(dim=-1, keepdim=True)
+        return (x - mean) / torch.sqrt(var + self.eps)
+
+
+def _patch_instance_norms(module: nn.Module) -> int:
+    count = 0
+    for name, child in list(module.named_children()):
+        if isinstance(child, nn.InstanceNorm1d) and not child.affine:
+            setattr(module, name, _OnnxSafeInstanceNorm1d(eps=child.eps))
+            count += 1
+        else:
+            count += _patch_instance_norms(child)
+    return count
+
+
+n_patched = _patch_instance_norms(wrapper)
+print(f"Replaced {n_patched} non-affine InstanceNorm1d modules with ONNX-safe tensor ops.", flush=True)
+
 # 4. Copy harvested Perso-Arabic lexicon
 lex_src = DS_DRIVE_DIR / "lexicon_rasa.json"
 lex_dst = EXPORT_DIR / "lexicon.json"
@@ -310,6 +338,9 @@ with torch.no_grad():
         s_t = torch.from_numpy(s_vec)
         spd_t = torch.tensor([1.0], dtype=torch.float32)
         for tag, sent in EVAL_SENTENCES:
+            out_wav = EVAL_DIR / f"pt_{vname}_{tag}.wav"
+            if out_wav.exists():
+                continue
             tok_ids = g2p.text_to_tokens(sent)
             tok_t = torch.tensor([[0, *tok_ids, 0]], dtype=torch.long)
             t0 = time.perf_counter()
@@ -318,7 +349,6 @@ with torch.no_grad():
             peak = float(np.max(np.abs(wav))) if wav.size else 0.0
             if peak > 0.99:
                 wav = (wav / peak) * 0.95
-            out_wav = EVAL_DIR / f"pt_{vname}_{tag}.wav"
             sf.write(str(out_wav), wav, 24000, subtype="PCM_16")
             dur = len(wav) / 24000.0
             print(f"  [PT/{vname}] {tag}: {dur:.2f}s audio in {elapsed:.2f}s (RTF={elapsed/max(dur,1e-3):.2f}x)", flush=True)
