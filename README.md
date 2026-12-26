@@ -36,6 +36,21 @@ python -m sindhi_tts.cli speak "سلام، توهان ڪيئن آهيو؟" \
   --model-dir ./models/sindhi-styletts2-onnx \
   --out hello.wav \
   --device auto
+
+# Launch local RTL Gradio Web UI (GPU or CPU-only)
+SINDHI_TTS_MODEL_DIR=./models/sindhi-styletts2-onnx python app.py
+
+# Launch local OpenAI-compatible FastAPI TTS server (/v1/audio/speech)
+SINDHI_TTS_MODEL_DIR=./models/sindhi-styletts2-onnx uvicorn sindhi_tts.server:app --port 8000
+```
+
+## Publish to Hugging Face Hub
+
+```bash
+python scripts/publish_hf.py \
+  --model-dir ./models/sindhi-styletts2-onnx \
+  --repo-id Sahillatif0/sindhi-tts-styletts2-onnx \
+  --samples-dir ./outputs/eval_epoch2
 ```
 
 ## Training on Colab Pro via OCI (`colab-cli`)
