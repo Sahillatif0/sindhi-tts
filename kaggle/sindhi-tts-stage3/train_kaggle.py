@@ -170,6 +170,24 @@ else:
 
 ft_path.write_text(ft_code, encoding="utf-8")
 
+# Patch C: Run WavLMLoss in fp16 autocast (with no_grad on ground-truth wav embeddings)
+# Saves ~2.5-3.0 GB VRAM on 15 GB T4 GPUs and speeds up Tensor Core execution.
+losses_path = STYLETTS2_DIR / "losses.py"
+losses_code = losses_path.read_text(encoding="utf-8")
+old_wl = (
+    "        wav_embeddings = self.wavlm(input_values=wav_16.squeeze(), output_hidden_states=True).hidden_states\n"
+    "        y_rec_embeddings = self.wavlm(input_values=y_rec_16.squeeze(), output_hidden_states=True).hidden_states"
+)
+new_wl = (
+    "        with torch.amp.autocast('cuda', dtype=torch.float16):\n"
+    "            with torch.no_grad():\n"
+    "                wav_embeddings = self.wavlm(input_values=wav_16.squeeze(), output_hidden_states=True).hidden_states\n"
+    "            y_rec_embeddings = self.wavlm(input_values=y_rec_16.squeeze(), output_hidden_states=True).hidden_states"
+)
+if old_wl in losses_code:
+    losses_path.write_text(losses_code.replace(old_wl, new_wl, 1), encoding="utf-8")
+    print("Patched WavLMLoss to use fp16 autocast + no_grad on real wav.", flush=True)
+
 # 5. Prepare config adapted for Kaggle T4 x2 (15 GB VRAM per GPU)
 WORK_DIR = Path("/kaggle/working")
 CKPT_DIR = WORK_DIR / "checkpoints"
@@ -198,9 +216,9 @@ cfg["model_params"]["multispeaker"] = num_speakers > 1
 # batch_size by num_gpus (e.g., batch_size=4 on 2x T4 => 2 per GPU).
 if vram_gb < 18:
     cfg["batch_size"] = 2 * num_gpus
-    cfg["max_len"] = 140
-    cfg["slmadv_params"]["min_len"] = 100
-    cfg["slmadv_params"]["max_len"] = 140
+    cfg["max_len"] = 120
+    cfg["slmadv_params"]["min_len"] = 90
+    cfg["slmadv_params"]["max_len"] = 120
 else:
     cfg["batch_size"] = 2 * num_gpus
     cfg["max_len"] = 220
