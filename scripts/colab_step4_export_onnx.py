@@ -353,15 +353,21 @@ with torch.no_grad():
             dur = len(wav) / 24000.0
             print(f"  [PT/{vname}] {tag}: {dur:.2f}s audio in {elapsed:.2f}s (RTF={elapsed/max(dur,1e-3):.2f}x)", flush=True)
 
-# 6. Export FP32 ONNX (works on CUDA / DirectML / CoreML / CPU)
+# 6. Export FP32 ONNX locally first (fast, low-RAM), then copy to Google Drive
+onnx_local_fp32 = Path("/content/sindhi_styletts2.onnx")
+onnx_local_int8 = Path("/content/sindhi_styletts2_int8.onnx")
 onnx_fp32_path = EXPORT_DIR / "sindhi_styletts2.onnx"
 onnx_int8_path = EXPORT_DIR / "sindhi_styletts2_int8.onnx"
-dummy_tok_ids = g2p.text_to_tokens("سلام، سنڌي ٻولي.")
-dummy_tokens = torch.tensor([[0, *dummy_tok_ids, 0]], dtype=torch.long)
+
+# Freeze all params so TorchScript export doesn't allocate autograd buffers (~6x less RAM)
+for p in wrapper.parameters():
+    p.requires_grad_(False)
+
+dummy_tokens = torch.tensor([[0, 45, 52, 60, 45, 0]], dtype=torch.long)
 dummy_style = torch.from_numpy(next(iter(voice_tensors.values())))
 dummy_speed = torch.tensor([1.0], dtype=torch.float32)
 
-print(f"=== Exporting FP32 ONNX graph -> {onnx_fp32_path} ===", flush=True)
+print(f"=== Exporting FP32 ONNX graph -> {onnx_local_fp32} ===", flush=True)
 export_kwargs = dict(
     input_names=["tokens", "style", "speed"],
     output_names=["audio"],
@@ -370,14 +376,20 @@ export_kwargs = dict(
         "audio": {0: "num_samples"},
     },
     opset_version=17,
-    do_constant_folding=True,
+    do_constant_folding=False,
 )
-try:
-    torch.onnx.export(wrapper, (dummy_tokens, dummy_style, dummy_speed), str(onnx_fp32_path), dynamo=False, **export_kwargs)
-except TypeError:
-    torch.onnx.export(wrapper, (dummy_tokens, dummy_style, dummy_speed), str(onnx_fp32_path), **export_kwargs)
+with torch.no_grad():
+    try:
+        torch.onnx.export(wrapper, (dummy_tokens, dummy_style, dummy_speed), str(onnx_local_fp32), dynamo=False, **export_kwargs)
+    except TypeError:
+        torch.onnx.export(wrapper, (dummy_tokens, dummy_style, dummy_speed), str(onnx_local_fp32), **export_kwargs)
 
-print(f"FP32 ONNX exported: {onnx_fp32_path.stat().st_size / 1e6:.1f} MB", flush=True)
+# Free PyTorch model before INT8 quantization and ONNX Runtime benchmarking
+del wrapper
+gc.collect()
+
+print(f"FP32 ONNX exported: {onnx_local_fp32.stat().st_size / 1e6:.1f} MB", flush=True)
+shutil.copy2(onnx_local_fp32, onnx_fp32_path)
 
 # 7. Export INT8 dynamic quantized ONNX for ultra-light CPU-only inference
 int8_ok = False
@@ -385,12 +397,14 @@ try:
     from onnxruntime.quantization import QuantType, quantize_dynamic
 
     quantize_dynamic(
-        model_input=str(onnx_fp32_path),
-        model_output=str(onnx_int8_path),
+        model_input=str(onnx_local_fp32),
+        model_output=str(onnx_local_int8),
         weight_type=QuantType.QUInt8,
     )
-    int8_ok = onnx_int8_path.exists()
-    print(f"INT8 CPU ONNX exported: {onnx_int8_path.stat().st_size / 1e6:.1f} MB", flush=True)
+    int8_ok = onnx_local_int8.exists()
+    if int8_ok:
+        print(f"INT8 CPU ONNX exported: {onnx_local_int8.stat().st_size / 1e6:.1f} MB", flush=True)
+        shutil.copy2(onnx_local_int8, onnx_int8_path)
 except Exception as exc:
     print(f"INT8 quantization skipped ({exc}); FP32 ONNX works on both GPU and CPU.", flush=True)
 
