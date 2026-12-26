@@ -1,5 +1,5 @@
 {
-  "id": "sahillatif00/sindhi-tts-styletts2-stage3",
+  "id": "sahillatif00/sindhi-styletts2-stage-3-epochs-3-6",
   "title": "Sindhi StyleTTS2 Stage 3 (Epochs 3-6)",
   "code_file": "train_kaggle.py",
   "language": "python",
