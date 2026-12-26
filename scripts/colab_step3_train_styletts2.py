@@ -117,25 +117,21 @@ new_load = (
 assert old_load in ft_code, "Expected load_checkpoint block not found in train_finetune_accelerate.py"
 ft_path.write_text(ft_code.replace(old_load, new_load, 1), encoding="utf-8")
 
-# Patch WavLMLoss to run in fp16 autocast with no_grad on real wav (~3 GB VRAM saved on T4 15 GB)
+# Keep WavLMLoss in FP32 (FP16 overflows WavLM hidden states -> NaN g_loss),
+# but wrap real-audio `wav_embeddings` in torch.no_grad() (~1.5 GB VRAM saved on T4 15 GB).
 if vram_gb < 18:
     import re as _re
     losses_path = STYLETTS2_DIR / "losses.py"
     losses_code = losses_path.read_text(encoding="utf-8")
-    if "torch.amp.autocast('cuda', dtype=torch.float16)" not in losses_code:
-        losses_code_new, n_rec = _re.subn(
-            r"(?m)^([ \t]*)(y_rec_embeddings\s*=\s*self\.wavlm\([^\n]+)$",
-            r"\1with torch.amp.autocast('cuda', dtype=torch.float16):\n\1    \2",
-            losses_code,
-        )
+    if "with torch.no_grad():" not in losses_code:
         losses_code_new, n_wav = _re.subn(
             r"(?m)^([ \t]*)(wav_embeddings\s*=\s*self\.wavlm\([^\n]+)$",
-            r"\1with torch.amp.autocast('cuda', dtype=torch.float16), torch.no_grad():\n\1    \2",
-            losses_code_new,
+            r"\1with torch.no_grad():\n\1    \2",
+            losses_code,
         )
-        assert n_rec > 0, "Could not patch WavLMLoss in losses.py for T4 FP16"
-        losses_path.write_text(losses_code_new, encoding="utf-8")
-        print(f"Patched WavLMLoss -> FP16 + no_grad on real wav (y_rec={n_rec}, wav={n_wav})", flush=True)
+        if n_wav > 0:
+            losses_path.write_text(losses_code_new, encoding="utf-8")
+            print(f"Patched WavLMLoss real-wav -> FP32 no_grad (wav={n_wav})", flush=True)
 
 # 4. Download pretrained LibriTTS checkpoint (warm-start) once to Google Drive cache
 PRETRAIN_DRIVE_DIR = DRIVE_ROOT / "sindhi_tts_runs" / "pretrained_styletts2"
@@ -184,9 +180,9 @@ else:
 # L4 uses max_len=220 so Style Diffusion (diff_epoch=2) + WavLM SLM (joint_epoch=4) have ~4 GB VRAM headroom
 if vram_gb < 18:
     cfg["batch_size"] = 2
-    cfg["max_len"] = 120
-    cfg["slmadv_params"]["min_len"] = 90
-    cfg["slmadv_params"]["max_len"] = 120
+    cfg["max_len"] = 96
+    cfg["slmadv_params"]["min_len"] = 72
+    cfg["slmadv_params"]["max_len"] = 96
 elif vram_gb < 32:
     cfg["batch_size"] = 2
     cfg["max_len"] = 220
