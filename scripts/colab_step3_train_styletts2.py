@@ -161,12 +161,13 @@ else:
     print("Custom Sindhi AuxiliaryASR not found; using default aligner.", flush=True)
 
 # Tune batch size for T4 (16GB), L4 (24GB), A100 (40GB), or H100/A100-80GB
+# L4 uses max_len=220 so Style Diffusion (diff_epoch=2) + WavLM SLM (joint_epoch=4) have ~4 GB VRAM headroom
 if vram_gb < 18:
     cfg["batch_size"] = 2
-    cfg["max_len"] = 220
+    cfg["max_len"] = 180
 elif vram_gb < 32:
     cfg["batch_size"] = 2
-    cfg["max_len"] = 300
+    cfg["max_len"] = 220
 elif vram_gb < 60:
     cfg["batch_size"] = 6
     cfg["max_len"] = 360

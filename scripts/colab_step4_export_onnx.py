@@ -316,6 +316,21 @@ def _patch_instance_norms(module: nn.Module) -> int:
 n_patched = _patch_instance_norms(wrapper)
 print(f"Replaced {n_patched} non-affine InstanceNorm1d modules with ONNX-safe tensor ops.", flush=True)
 
+
+def _strip_weight_norms(module: nn.Module) -> int:
+    removed = 0
+    for m in module.modules():
+        try:
+            nn.utils.remove_weight_norm(m)
+            removed += 1
+        except (ValueError, AttributeError):
+            pass
+    return removed
+
+
+n_wn = _strip_weight_norms(wrapper)
+print(f"Folded {n_wn} weight_norm layers for faster CPU/GPU ONNX & clean INT8 quantization.", flush=True)
+
 # 4. Copy harvested Perso-Arabic lexicon
 lex_src = DS_DRIVE_DIR / "lexicon_rasa.json"
 lex_dst = EXPORT_DIR / "lexicon.json"
