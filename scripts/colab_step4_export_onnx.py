@@ -153,17 +153,20 @@ else:
         if len(lst) < 15:
             lst.append(wav_name)
 
-    needed_members = {f"rasa_24k_styletts2/wavs/{w}" for ws in target_val_rows.values() for w in ws}
     VAL_WAV_LOCAL = Path("/content/val_wavs_subset")
-    VAL_WAV_LOCAL.mkdir(parents=True, exist_ok=True)
-
-    print(f"Extracting {len(needed_members)} validation WAVs from Drive archive for style embeddings...", flush=True)
-    with tarfile.open(str(data_tar_drive), "r") as tf:
-        for member in tf.getmembers():
-            if member.name in needed_members:
-                f_obj = tf.extractfile(member)
-                if f_obj is not None:
-                    (VAL_WAV_LOCAL / Path(member.name).name).write_bytes(f_obj.read())
+    if (DS_DRIVE_DIR / "wavs").exists():
+        VAL_WAV_LOCAL = DS_DRIVE_DIR / "wavs"
+        print(f"Using pre-extracted validation WAVs directly from {VAL_WAV_LOCAL}", flush=True)
+    else:
+        needed_members = {f"rasa_24k_styletts2/wavs/{w}" for ws in target_val_rows.values() for w in ws}
+        VAL_WAV_LOCAL.mkdir(parents=True, exist_ok=True)
+        print(f"Extracting {len(needed_members)} validation WAVs from Drive archive for style embeddings...", flush=True)
+        with tarfile.open(str(data_tar_drive), "r") as tf:
+            for member in tf.getmembers():
+                if member.name in needed_members:
+                    f_obj = tf.extractfile(member)
+                    if f_obj is not None:
+                        (VAL_WAV_LOCAL / Path(member.name).name).write_bytes(f_obj.read())
 
     mel_transform = torchaudio.transforms.MelSpectrogram(
         n_mels=80, n_fft=2048, win_length=1200, hop_length=300

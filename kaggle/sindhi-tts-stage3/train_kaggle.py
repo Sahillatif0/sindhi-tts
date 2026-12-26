@@ -80,28 +80,42 @@ if INPUT_DIR is None:
     INPUT_DIR = matches[0].parent
 print(f"Using Kaggle dataset dir: {INPUT_DIR}", flush=True)
 
-DATA_TAR = INPUT_DIR / "rasa_24k_styletts2.tar"
 RESUME_CKPT = INPUT_DIR / "epoch_2nd_00001.pth"
 AUX_ASR_CKPT = INPUT_DIR / "aux_asr_epoch_best.pth"
-REPO_TAR = INPUT_DIR / "sindhi-tts-src.tar.gz"
-for p in (DATA_TAR, RESUME_CKPT, AUX_ASR_CKPT, REPO_TAR):
+for p in (RESUME_CKPT, AUX_ASR_CKPT):
     assert p.exists(), f"Missing required input file: {p}"
 
-# 3. Extract repo and 24 kHz dataset into /tmp (fast scratch, does not eat /kaggle/working 20 GB limit)
+# 3. Locate repo and 24 kHz dataset (Kaggle auto-extracts .tar/.tar.gz archives on upload)
 REPO_DIR = Path("/tmp/sindhi-tts")
-if REPO_DIR.exists():
-    shutil.rmtree(REPO_DIR)
-with tarfile.open(REPO_TAR, "r:gz") as tf:
-    tf.extractall("/tmp")
-assert (REPO_DIR / "configs" / "styletts2_sindhi.yml").exists(), f"Repo extract failed: {list(Path('/tmp').glob('*'))}"
+repo_cfg_matches = list(INPUT_DIR.rglob("styletts2_sindhi.yml"))
+if repo_cfg_matches:
+    REPO_SRC = repo_cfg_matches[0].parent.parent
+    if REPO_DIR.exists():
+        shutil.rmtree(REPO_DIR)
+    shutil.copytree(REPO_SRC, REPO_DIR)
+else:
+    REPO_TAR = INPUT_DIR / "sindhi-tts-src.tar.gz"
+    assert REPO_TAR.exists(), f"Missing repo files or archive under {INPUT_DIR}"
+    if REPO_DIR.exists():
+        shutil.rmtree(REPO_DIR)
+    with tarfile.open(REPO_TAR, "r:gz") as tf:
+        tf.extractall("/tmp")
+assert (REPO_DIR / "configs" / "styletts2_sindhi.yml").exists(), f"Repo setup failed: {REPO_DIR}"
 sys.path.insert(0, str(REPO_DIR))
 
-LOCAL_DATA = Path("/tmp/sindhi_tts_data")
-if not (LOCAL_DATA / "train_list.txt").exists():
-    print("Extracting 24 kHz Sindhi dataset to /tmp/sindhi_tts_data...", flush=True)
-    subprocess.check_call(["tar", "-xf", str(DATA_TAR), "-C", "/tmp"])
-    if Path("/tmp/rasa_24k_styletts2").exists() and not LOCAL_DATA.exists():
-        shutil.move("/tmp/rasa_24k_styletts2", str(LOCAL_DATA))
+train_list_matches = list(INPUT_DIR.rglob("train_list.txt"))
+if train_list_matches:
+    LOCAL_DATA = train_list_matches[0].parent
+    print(f"Using pre-extracted 24 kHz Sindhi dataset directly from Kaggle input: {LOCAL_DATA}", flush=True)
+else:
+    DATA_TAR = INPUT_DIR / "rasa_24k_styletts2.tar"
+    assert DATA_TAR.exists(), f"Missing train_list.txt or rasa_24k_styletts2.tar under {INPUT_DIR}"
+    LOCAL_DATA = Path("/tmp/sindhi_tts_data")
+    if not (LOCAL_DATA / "train_list.txt").exists():
+        print("Extracting 24 kHz Sindhi dataset to /tmp/sindhi_tts_data...", flush=True)
+        subprocess.check_call(["tar", "-xf", str(DATA_TAR), "-C", "/tmp"])
+        if Path("/tmp/rasa_24k_styletts2").exists() and not LOCAL_DATA.exists():
+            shutil.move("/tmp/rasa_24k_styletts2", str(LOCAL_DATA))
 
 stats_path = LOCAL_DATA / "dataset_stats.json"
 stats = json.loads(stats_path.read_text(encoding="utf-8")) if stats_path.exists() else {}
@@ -258,20 +272,35 @@ for link_path, target in [
 drive_mock = Path("/content/drive/MyDrive")
 (drive_mock / "sindhi_tts_runs" / "styletts2_v1").mkdir(parents=True, exist_ok=True)
 (drive_mock / "sindhi_tts_runs" / "aux_asr").mkdir(parents=True, exist_ok=True)
-(drive_mock / "sindhi_tts_datasets" / "rasa_24k_styletts2").mkdir(parents=True, exist_ok=True)
+(drive_mock / "sindhi_tts_datasets").mkdir(parents=True, exist_ok=True)
 (drive_mock / "sindhi_tts_release").mkdir(parents=True, exist_ok=True)
 
 for link_path, target in [
     (drive_mock / "sindhi_tts_runs" / "styletts2_v1" / final_ckpt.name, final_ckpt),
     (drive_mock / "sindhi_tts_runs" / "aux_asr" / "epoch_best.pth", AUX_ASR_CKPT),
-    (drive_mock / "sindhi_tts_datasets" / "rasa_24k_styletts2" / "rasa_24k_styletts2.tar", DATA_TAR),
+    (drive_mock / "sindhi_tts_datasets" / "rasa_24k_styletts2", LOCAL_DATA),
     (drive_mock / "sindhi_tts_release" / "sindhi-styletts2-onnx", RELEASE_DIR),
 ]:
     if link_path.exists() or link_path.is_symlink():
-        link_path.unlink()
+        if link_path.is_dir() and not link_path.is_symlink():
+            shutil.rmtree(link_path)
+        else:
+            link_path.unlink()
     link_path.symlink_to(target)
 
-subprocess.check_call([sys.executable, str(REPO_DIR / "scripts" / "colab_step4_export_onnx.py")], env=env)
+# Ensure Step 4 uses pre-extracted wavs directly (no .tar archive needed on Kaggle)
+step4_path = REPO_DIR / "scripts" / "colab_step4_export_onnx.py"
+step4_code = step4_path.read_text(encoding="utf-8")
+old_tar_block = '    with tarfile.open(str(data_tar_drive), "r") as tf:'
+if old_tar_block in step4_code and "(DS_DRIVE_DIR / \"wavs\").exists()" not in step4_code:
+    step4_code = step4_code.replace(
+        '    VAL_WAV_LOCAL = Path("/content/val_wavs_subset")\n    VAL_WAV_LOCAL.mkdir(parents=True, exist_ok=True)\n\n    print(f"Extracting {len(needed_members)} validation WAVs from Drive archive for style embeddings...", flush=True)\n    with tarfile.open(str(data_tar_drive), "r") as tf:\n        for member in tf.getmembers():\n            if member.name in needed_members:\n                f_obj = tf.extractfile(member)\n                if f_obj is not None:\n                    (VAL_WAV_LOCAL / Path(member.name).name).write_bytes(f_obj.read())',
+        '    VAL_WAV_LOCAL = DS_DRIVE_DIR / "wavs"',
+        1,
+    )
+    step4_path.write_text(step4_code, encoding="utf-8")
+
+subprocess.check_call([sys.executable, str(step4_path)], env=env)
 
 # Synthesize 5 Male + 5 Female 24 kHz evaluation WAVs using the exported ONNX model
 from sindhi_tts.inference.onnx_engine import SindhiTTSEngine
