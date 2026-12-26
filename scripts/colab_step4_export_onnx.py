@@ -27,7 +27,8 @@ os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 # 1. Install lightweight export & inference dependencies (no monotonic_align needed!)
 subprocess.check_call([
     sys.executable, "-m", "pip", "install", "-q",
-    "onnx", "onnxruntime", "soundfile", "librosa", "munch", "pyyaml", "einops", "transformers",
+    "onnx", "onnxruntime", "onnxscript", "soundfile", "librosa",
+    "munch", "pyyaml", "einops", "einops-exts", "transformers",
 ])
 
 import librosa
