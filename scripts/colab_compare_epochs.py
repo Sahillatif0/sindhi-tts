@@ -113,7 +113,10 @@ cfg = yaml.safe_load((REPO_DIR / "configs" / "styletts2_sindhi.yml").read_text(e
 aux_asr = DRIVE_ROOT / "sindhi_tts_runs" / "aux_asr" / "epoch_best.pth"
 cfg["ASR_path"] = str(aux_asr if aux_asr.exists() else STYLETTS2_DIR / "Utils" / "ASR" / "epoch_00080.pth")
 
-g2p = SindhiG2P(lexicon_path=LEXICON_PATH if LEXICON_PATH.exists() else None)
+g2p = SindhiG2P()
+if LEXICON_PATH.exists():
+    import json as _json
+    g2p.lexicon.update(_json.loads(LEXICON_PATH.read_text(encoding="utf-8")))
 cleaner = TextCleaner()
 sentences = [
     ("01_greeting", "اسلام عليڪم، منهنجو نالو سنڌي آواز آهي."),
