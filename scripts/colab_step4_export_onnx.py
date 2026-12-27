@@ -75,17 +75,22 @@ def _recursive_munch(d):
 
 RUN_DIR = DRIVE_ROOT / "sindhi_tts_runs" / "styletts2_v1"
 DS_DRIVE_DIR = DRIVE_ROOT / "sindhi_tts_datasets" / "rasa_24k_styletts2"
-EXPORT_DIR = DRIVE_ROOT / "sindhi_tts_release" / "sindhi-styletts2-onnx"
+EXPORT_DIR = DRIVE_ROOT / "sindhi_tts_release" / os.environ.get("STYLETTS2_EXPORT_DIRNAME", "sindhi-styletts2-onnx")
 VOICES_DIR = EXPORT_DIR / "voices"
 EVAL_DIR = Path("/content/eval_samples")
 VOICES_DIR.mkdir(parents=True, exist_ok=True)
 EVAL_DIR.mkdir(parents=True, exist_ok=True)
 
-# 2. Find latest StyleTTS2 checkpoint on Drive
-ckpts_2nd = sorted(RUN_DIR.glob("epoch_2nd_*.pth"))
-ckpts_1st = sorted(RUN_DIR.glob("epoch_1st_*.pth"))
-ckpt_path = ckpts_2nd[-1] if ckpts_2nd else (ckpts_1st[-1] if ckpts_1st else None)
-assert ckpt_path is not None, f"No StyleTTS2 checkpoints found in {RUN_DIR}"
+# 2. Find target StyleTTS2 checkpoint on Drive (override via STYLETTS2_CKPT_NAME)
+override_ckpt = os.environ.get("STYLETTS2_CKPT_NAME", "").strip()
+if override_ckpt:
+    ckpt_path = RUN_DIR / override_ckpt
+    assert ckpt_path.exists(), f"Requested checkpoint not found: {ckpt_path}"
+else:
+    ckpts_2nd = sorted(RUN_DIR.glob("epoch_2nd_*.pth"))
+    ckpts_1st = sorted(RUN_DIR.glob("epoch_1st_*.pth"))
+    ckpt_path = ckpts_2nd[-1] if ckpts_2nd else (ckpts_1st[-1] if ckpts_1st else None)
+    assert ckpt_path is not None, f"No StyleTTS2 checkpoints found in {RUN_DIR}"
 print(f"Exporting checkpoint: {ckpt_path} ({ckpt_path.stat().st_size / 1e6:.1f} MB)", flush=True)
 
 cfg_path = REPO_DIR / "configs" / "styletts2_sindhi.yml"
