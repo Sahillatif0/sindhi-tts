@@ -6,7 +6,7 @@
 [![Companion ASR](https://img.shields.io/badge/Companion%20STT-sindhi--asr-0071e3)](https://github.com/Sahillatif0/sindhi-asr)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-lightgrey.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
-> **Open-source Sindhi Text-to-Speech (TTS — سنڌي متن کان آواز)** built with **StyleTTS2** (HiFi-GAN 24 kHz) for **Perso-Arabic Sindhi (`سنڌي`)**, exported to **ONNX** for fast **GPU** and **CPU-only** local inference with **zero PyTorch dependency at inference time**.
+> **Open-source Sindhi Text-to-Speech (TTS — سنڌي لکڻي کان آواز)** built with **StyleTTS2** (HiFi-GAN 24 kHz) for **Perso-Arabic Sindhi (`سنڌي`)**, exported to **ONNX** for fast **GPU** and **CPU-only** local inference with **zero PyTorch dependency at inference time**.
 >
 > Trained on **12,000 studio-grade clips (~18 hours)** from `ai4bharat/Rasa` (Male + Female voices), using a custom **Sindhi AuxiliaryASR aligner** (`90.58%` acc, `0.0155` CTC loss), a locked **178-token IPA vocabulary** covering all **52 Perso-Arabic Sindhi letters** (implosives `ٻ ڄ ڏ ڳ`, retroflexes `ٽ ٺ ڊ ڍ ڻ ڙ`, aspirates `ڀ ٿ ڇ ڌ ڦ ک` + digraphs), and an **8,158-word harvested Perso-Arabic → IPA lexicon**.
 
