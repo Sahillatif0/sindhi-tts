@@ -53,7 +53,7 @@ sys.path.insert(0, str(REPO_DIR))
 
 from models import build_model, load_ASR_models, load_F0_models
 from Utils.PLBERT.util import load_plbert
-from sindhi_tts.text import SindhiG2P, text_to_ids
+from sindhi_tts.text import SindhiG2P, TextCleaner
 
 
 def _recursive_munch(d):
@@ -114,6 +114,7 @@ aux_asr = DRIVE_ROOT / "sindhi_tts_runs" / "aux_asr" / "epoch_best.pth"
 cfg["ASR_path"] = str(aux_asr if aux_asr.exists() else STYLETTS2_DIR / "Utils" / "ASR" / "epoch_00080.pth")
 
 g2p = SindhiG2P(lexicon_path=LEXICON_PATH if LEXICON_PATH.exists() else None)
+cleaner = TextCleaner()
 sentences = [
     ("01_greeting", "اسلام عليڪم، منهنجو نالو سنڌي آواز آهي."),
     ("02_implosives", "ٻار ڳوٺ ۾ ڏاڍو خوش آهن ۽ ڄامشورو وڃي رهيا آهن."),
@@ -151,7 +152,7 @@ for ckpt in ckpts:
     for vname, ref_s in voices.items():
         for tag, text in sentences:
             ipa = g2p.phonemize(text)
-            tokens = [0] + text_to_ids(ipa) + [0]
+            tokens = [0] + cleaner(ipa) + [0]
             wav = _synth_one(model, tokens, ref_s, device)
             out_wav = OUT_DIR / f"ep{ep_num}_{vname}_{tag}.wav"
             sf.write(str(out_wav), wav, 24000)
