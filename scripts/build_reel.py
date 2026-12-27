@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "outputs" / "reel_assets"
 VO_DIR = ROOT / "outputs" / "reel_voiceover"
-OUT_MP4 = ROOT / "outputs" / "sindhi_voice_ai_reel.mp4"
+OUT_MP4 = ROOT / "outputs" / "sindhi_voice_ai_reel_v2.mp4"
 OUT_WAV = ROOT / "outputs" / "reel_assets" / "full_audio.wav"
 
 W, H, FPS = 1080, 1920, 30
@@ -128,8 +128,8 @@ def main() -> None:
     full_audio = full_audio[:int(total_dur * sr)]
     sf.write(str(OUT_WAV), full_audio, sr)
 
-    img1 = _load_cover(ASSETS / "scene1_student.png")
-    img2 = _load_cover(ASSETS / "scene2_avatar.png")
+    img1 = _load_cover(ASSETS / "scene1_student_real.png")
+    img2 = _load_cover(ASSETS / "scene2_avatar_real.png")
 
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     cmd = [
