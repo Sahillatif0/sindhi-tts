@@ -105,6 +105,8 @@ OUT_DIR = Path("/content/epoch_compare")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 ckpts = sorted(RUN_DIR.glob("epoch_2nd_*.pth"))
+target_epochs = {1, 3, 5}  # Epoch 2, Epoch 4, Epoch 6
+ckpts = [c for c in ckpts if int(c.stem.split("_")[-1]) in target_epochs] or ckpts
 assert ckpts, f"No epoch_2nd_*.pth checkpoints found in {RUN_DIR}"
 print(f"Found {len(ckpts)} checkpoints: {[c.name for c in ckpts]}", flush=True)
 
@@ -119,9 +121,16 @@ if LEXICON_PATH.exists():
     g2p.lexicon.update(_json.loads(LEXICON_PATH.read_text(encoding="utf-8")))
 cleaner = TextCleaner()
 sentences = [
-    ("01_greeting", "اسلام عليڪم، منهنجو نالو سنڌي آواز آهي."),
-    ("02_implosives", "ٻار ڳوٺ ۾ ڏاڍو خوش آهن ۽ ڄامشورو وڃي رهيا آهن."),
-    ("03_news", "ڪراچي ۽ حيدرآباد ۾ اڄ موسم خوشگوار رهندي."),
+    (
+        "01_long_story",
+        "اسلام عليڪم، سنڌ ڌرتي پنهنجي قديم تهذيب، علم، ادب ۽ مهمان نوازيءَ جي ڪري سڄي دنيا ۾ مشهور آهي. "
+        "هتي جا ٻار ۽ وڏا سڀ سنڌي ٻوليءَ سان ڏاڍو پيار ڪن ٿا ۽ ڳوٺن توڙي شهرن ۾ محبت ۽ امن سان گڏجي رهن ٿا.",
+    ),
+    (
+        "02_long_news",
+        "اڄ ڪراچي، حيدرآباد ۽ ڄامشورو ۾ موسم خوشگوار رهندي ۽ گرمي پد 28 ڊگري تائين رهڻ جو امڪان آهي. "
+        "موسميات کاتي موجب سڀاڻي هلڪي برسات پئجي سگهي ٿي، جنهن سان هوا ۾ ٿڌاڻ ۽ تازگي وڌي ويندي.",
+    ),
 ]
 voices = {
     "female": torch.from_numpy(np.load(VOICES_DIR / "sindhi_female.npy").astype(np.float32).reshape(1, 256)).to(device),
