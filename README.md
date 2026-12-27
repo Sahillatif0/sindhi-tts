@@ -1,65 +1,131 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+# Sindhi TTS — StyleTTS2 (Perso-Arabic, ONNX) 🔊
 
-# sindhi-tts
+[![Hugging Face Model](https://img.shields.io/badge/🤗%20Hugging%20Face-sindhi--tts-blue)](https://huggingface.co/sahillatif0/sindhi-tts)
+[![ONNX FP32](https://img.shields.io/badge/ONNX-FP32%20(330%20MB)-green)](https://huggingface.co/sahillatif0/sindhi-tts/blob/main/sindhi_styletts2.onnx)
+[![ONNX INT8](https://img.shields.io/badge/ONNX-INT8%20CPU%20(144.5%20MB)-brightgreen)](https://huggingface.co/sahillatif0/sindhi-tts/blob/main/sindhi_styletts2_int8.onnx)
+[![Companion ASR](https://img.shields.io/badge/Companion%20STT-sindhi--asr-0071e3)](https://github.com/Sahillatif0/sindhi-asr)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-lightgrey.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
-Open-source local **Perso-Arabic Sindhi (سنڌي)** Text-to-Speech powered by **StyleTTS2** with **ONNX Runtime** deployment (fast on **GPU** via CUDA/DirectML/CoreML and real-time on **CPU-only** with pre-extracted speaker style vectors + INT8 quantization).
+> **Open-source Sindhi Text-to-Speech (TTS — سنڌي متن کان آواز)** built with **StyleTTS2** (HiFi-GAN 24 kHz) for **Perso-Arabic Sindhi (`سنڌي`)**, exported to **ONNX** for fast **GPU** and **CPU-only** local inference with **zero PyTorch dependency at inference time**.
+>
+> Trained on **12,000 studio-grade clips (~18 hours)** from `ai4bharat/Rasa` (Male + Female voices), using a custom **Sindhi AuxiliaryASR aligner** (`90.58%` acc, `0.0155` CTC loss), a locked **178-token IPA vocabulary** covering all **52 Perso-Arabic Sindhi letters** (implosives `ٻ ڄ ڏ ڳ`, retroflexes `ٽ ٺ ڊ ڍ ڻ ڙ`, aspirates `ڀ ٿ ڇ ڌ ڦ ک` + digraphs), and an **8,158-word harvested Perso-Arabic → IPA lexicon**.
 
-Built as the companion TTS project to [`Sahillatif0/sindhi-asr`](https://github.com/Sahillatif0/sindhi-asr), reusing the Perso-Arabic Rasa Sindhi studio dataset and expanding it with Devanagari-guided short-vowel lexicon harvesting.
+---
 
-## Architecture Highlights
+## Pretrained Models on Hugging Face
 
-- **Locked 178-token StyleTTS2 IPA Vocabulary** (`sindhi_tts/text/symbols.py`): 100% index-compatible with pretrained StyleTTS2 checkpoints for fast transfer learning while preserving all Sindhi implosives (`ٻ ɓ`, `ڄ ʄ`, `ڏ ɗ`, `ڳ ɠ`), retroflexes (`ٽ ʈ`, `ٺ ʈʰ`, `ڊ ɖ`, `ڍ ɖʱ`, `ڻ ɳ`, `ڙ ɽ`), aspirates, and vowel nasalization (`ɴ`).
-- **Perso-Arabic Sindhi Text Frontend** (`sindhi_tts/text/`):
-  - Canonical 52-letter Unicode normalizer (strictly preserves `ڪ` `/k/` distinct from `ک` `/kʰ/`).
-  - South Asian Sindhi number & percentage expander (`2026` → `ٻه هزار ڇويهه`, `100%` → `هڪ سو سيڪڙو`).
-  - Hybrid lexicon + contextual rule-based Perso-Arabic G2P that honors explicit diacritics (اِعراب).
-  - Parallel Devanagari → IPA G2P (`devanagari_g2p.py`) to harvest an accurate Perso-Arabic pronunciation lexicon directly from aligned Rasa transcripts.
-- **24 kHz Dataset Prep Pipeline** (`sindhi_tts/data/`): Resamples, trims silence with margin, peak-normalizes, filters bad clips, and writes exact StyleTTS2 `train_list.txt`, `val_list.txt`, and `OOD_texts.txt`.
-- **Colab Pro + OCI `colab-cli` Pipeline** (`scripts/`): Drive-checkpointed training stages with automatic session termination on exit to protect Colab compute units.
-- **Local GPU + CPU ONNX Engine** (`sindhi_tts/inference/`): Auto-selects CUDA / DirectML / CoreML or multi-threaded CPU (FP32 / INT8) with zero PyTorch dependency at inference time.
+| Repository / File | Format | Size | All-time downloads | Best For |
+| :--- | :--- | ---: | ---: | :--- |
+| [**`sahillatif0/sindhi-tts`**](https://huggingface.co/sahillatif0/sindhi-tts) | ONNX `FP32` (`sindhi_styletts2.onnx`) | 330 MB | [![All-time downloads for sahillatif0/sindhi-tts](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fhuggingface.co%2Fapi%2Fmodels%2Fsahillatif0%2Fsindhi-tts%3Fexpand%255B%255D%3DdownloadsAllTime&query=%24.downloadsAllTime&label=downloads&color=blue)](https://huggingface.co/sahillatif0/sindhi-tts) | GPU (`CUDA` / `DirectML` / `CoreML`) & best-quality CPU |
+| [**`sahillatif0/sindhi-tts`**](https://huggingface.co/sahillatif0/sindhi-tts/blob/main/sindhi_styletts2_int8.onnx) | ONNX `INT8` (`sindhi_styletts2_int8.onnx`) | **144.5 MB** | — | Fast CPU-only local deployments (zero PyTorch) |
 
-## Quick Start (Local)
+Also included in the bundle: `voices/sindhi_female.npy`, `voices/sindhi_male.npy`, `lexicon.json` (8,158 entries), and `config.json`.
+
+---
+
+## Quickstart
+
+### Option 1: Download & Synthesize in Python (Recommended)
 
 ```bash
-pip install -e ".[dev]"
-pytest -v
-
-# Verify locked 178-token Sindhi IPA vocabulary
-python -m sindhi_tts.cli verify-vocab
-
-# Normalize & phonemize Perso-Arabic Sindhi text
-python -m sindhi_tts.cli normalize "سلام، سنڌي 2026 ۾ 100% ڪامياب آهي۔"
-python -m sindhi_tts.cli phonemize "سلام، توهان ڪيئن آهيو؟"
-
-# Synthesize speech once ONNX model bundle is exported
-python -m sindhi_tts.cli speak "سلام، توهان ڪيئن آهيو؟" \
-  --model-dir ./models/sindhi-styletts2-onnx \
-  --out hello.wav \
-  --device auto
-
-# Launch local RTL Gradio Web UI (GPU or CPU-only)
-SINDHI_TTS_MODEL_DIR=./models/sindhi-styletts2-onnx python app.py
-
-# Launch local OpenAI-compatible FastAPI TTS server (/v1/audio/speech)
-SINDHI_TTS_MODEL_DIR=./models/sindhi-styletts2-onnx uvicorn sindhi_tts.server:app --port 8000
+pip install huggingface_hub onnxruntime soundfile numpy
+huggingface-cli download sahillatif0/sindhi-tts --local-dir models/sindhi-styletts2-onnx
 ```
 
-## Publish to Hugging Face Hub
+```python
+import soundfile as sf
+from sindhi_tts.inference.onnx_engine import SindhiTTSOnnx
 
-```bash
-python scripts/publish_hf.py \
-  --model-dir ./models/sindhi-styletts2-onnx \
-  --repo-id Sahillatif0/sindhi-tts-styletts2-onnx \
-  --samples-dir ./outputs/eval_epoch2
+engine = SindhiTTSOnnx("models/sindhi-styletts2-onnx", device="auto")  # CUDA / DirectML / CoreML / CPU
+wav, sr = engine.synthesize(
+    "السلام عليڪم، منهنجو نالو سنڌي آواز آهي.",
+    voice="sindhi_female",  # or "sindhi_male"
+)
+sf.write("output.wav", wav, sr)
 ```
 
-## Training on Colab Pro via OCI (`colab-cli`)
-
-On `colab-cli-instance`, clone this private repo and run each stage in order (each command automatically stops its Colab session on exit):
+### Option 2: CLI
 
 ```bash
-./scripts/oci_run_pipeline.sh prep     # CPU (~0 units): prepare 24 kHz Rasa dataset + lexicon
-./scripts/oci_run_pipeline.sh aligner  # L4 GPU (~5-10 units): fine-tune AuxiliaryASR text aligner
-./scripts/oci_run_pipeline.sh train    # L4 GPU (~50-80 units): StyleTTS2 Stage 1 + Stage 2
-./scripts/oci_run_pipeline.sh export   # CPU (~0 units): export FP32 + INT8 ONNX + voicepacks
+sindhi-tts speak "السلام عليڪم، منهنجو نالو سنڌي آواز آهي." --voice sindhi_male --out output.wav
+sindhi-tts phonemize "ٻار ڳوٺ ۾ ڏاڍو خوش آهن."
+```
+
+### Option 3: Local RTL Gradio Web UI (CPU / GPU)
+
+```bash
+pip install gradio onnxruntime soundfile numpy
+python app.py
+```
+
+### Option 4: OpenAI-Compatible FastAPI Server (`/v1/audio/speech`)
+
+```bash
+pip install fastapi uvicorn onnxruntime soundfile numpy
+uvicorn sindhi_tts.server:app --host 0.0.0.0 --port 8000
+```
+
+---
+
+## Training & Validation Summary
+
+Trained from `yl4579/StyleTTS2-LibriTTS` (`epochs_2nd_00020.pth`, HiFi-GAN 24 kHz) while preserving our custom **Sindhi AuxiliaryASR text aligner**:
+
+| Epoch | Val Mel | Val Dur | Val F0 | Notes |
+| :---: | :---: | :---: | :---: | :--- |
+| **1** | `0.277` | `0.690` | `1.647` | Warm-start baseline |
+| **2 (Shipped)** | **`0.261`** | `0.633` | **`1.546`** | **Best pronunciation by human listening test** |
+| **3** | `0.274` | `0.608` | `1.653` | Style Diffusion enabled (`diff_epoch=2`) |
+| **4** | `0.286` | `0.602` | `1.835` | WavLM joint adversarial (`joint_epoch=4`) |
+| **5** | `0.288` | **`0.590`** | `1.827` | Best duration loss |
+| **6** | `0.301` | `0.600` | `1.834` | Final epoch |
+
+- **ONNX CPU Parity:** Byte-for-byte duration parity between PyTorch and ONNX Runtime CPU (`RTF=1.45x` Male / `1.74x` Female on Colab CPU).
+- **Pronunciation Fixes:** Short-vowel (`pesh/zer/zabar`) refinements are applied directly in `lexicon.json` — zero retraining required.
+
+---
+
+## Repository Structure
+
+```text
+sindhi-tts/
+├── sindhi_tts/
+│   ├── text/                   # 52-letter normalizer, numbers, 178-token IPA G2P & lexicon
+│   ├── data/                   # 24 kHz audio prep & StyleTTS2 manifest builders
+│   └── inference/              # ONNX Runtime engine (CUDA / DirectML / CoreML / CPU)
+├── configs/
+│   └── styletts2_sindhi.yml    # HiFi-GAN 24 kHz warm-started training config
+├── scripts/
+│   ├── colab_step1_prep_dataset.py
+│   ├── colab_step2_train_aligner.py
+│   ├── colab_step3_train_styletts2.py
+│   ├── colab_step4_export_onnx.py
+│   ├── colab_compare_epochs.py
+│   ├── build_reel.py
+│   └── publish_hf.py
+├── tests/                      # 21 unit tests (frontend, G2P, data prep, CLI, server)
+├── app.py                      # Local RTL Perso-Arabic Gradio UI
+└── sindhi_tts/server.py        # OpenAI-compatible FastAPI server
+```
+
+---
+
+## Companion Project
+
+Pair with [**`Sahillatif0/sindhi-asr`**](https://github.com/Sahillatif0/sindhi-asr) (Whisper Medium fine-tuned for Perso-Arabic Sindhi STT) for a complete open-source local **Sindhi Voice AI stack (STT ↔ TTS)**.
+
+---
+
+## Citation & License
+
+Released under **Apache-2.0**.
+
+```bibtex
+@misc{sahil2026sindhistyletts2,
+  author       = {Sahil Latif},
+  title        = {Sindhi StyleTTS2: Open-Source Perso-Arabic Sindhi Text-to-Speech (ONNX)},
+  year         = {2026},
+  publisher    = {Hugging Face},
+  howpublished = {\url{https://huggingface.co/sahillatif0/sindhi-tts}}
+}
 ```
